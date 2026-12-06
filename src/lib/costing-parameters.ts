@@ -107,7 +107,8 @@ export const costingDetail = (item: any, rates: CostingRates, isAccessory = fals
     const kg = a.totalWeightGross / 1000;
 
     const values: Record<string, string> = {
-        sheet: `Sheet ${a.geometry.sheetSizeL.toFixed(0)} × ${a.geometry.sheetSizeB.toFixed(0)} mm (${a.geometry.sheetArea.toFixed(4)} m²)`
+        sheet: `Sheet (deckle × length) ${a.geometry.sheetSizeL.toFixed(0)} × ${a.geometry.sheetSizeB.toFixed(0)} mm`
+            + ` / ${(a.geometry.sheetSizeL / 25.4).toFixed(2)}" × ${(a.geometry.sheetSizeB / 25.4).toFixed(2)}" (${a.geometry.sheetArea.toFixed(4)} m²)`
             + (a.geometry.isBox ? ' · RSC: (W+H+20) × (2L+2W+62)' : ' · flat sheet L × W'),
         flute: flutes.length
             ? `Flute ${flutes.map(l => `${a.construction.layers.find(x => x.id === l.layerId)?.fluteProfile || '-'} ×${l.takeUp}`).join(' + ')}`

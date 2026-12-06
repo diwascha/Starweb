@@ -189,23 +189,40 @@ const gsmSummary = (o: any): string => {
 };
 
 const MIXED_CHOICE = '__mixed__';
-const PAPER_CHOICE_LABEL: Record<string, string> = { KRAFT: 'Kraft (K)', VIRGIN: 'Virgin (V)' };
+
+/** A sheet dimension in mm with its inch value, e.g. 420 mm / 16.54". */
+const SheetDim = ({ mm }: { mm?: number }) => (
+    <div className="leading-tight tabular-nums">
+        <div>{(mm || 0).toFixed(0)} mm</div>
+        <div className="text-[0.5625rem] text-muted-foreground">{((mm || 0) / 25.4).toFixed(2)}&quot;</div>
+    </div>
+);
+const sheetText = (c: any) => {
+    const l = c?.sheetSizeL || 0, b = c?.sheetSizeB || 0;
+    return `${l.toFixed(0)} × ${b.toFixed(0)} mm (${(l / 25.4).toFixed(2)}" × ${(b / 25.4).toFixed(2)}")`;
+};
+
+/** Kraft or Virgin when every layer is that paper, otherwise Mixed. */
+const boardPaperChoice = (item: any): string => {
+    if (hasMixedPapers(item)) return MIXED_CHOICE;
+    const types = new Set(deriveLayers(item).filter((l: any) => (parseFloat(l.gsm) || 0) > 0).map((l: any) => l.paperType));
+    const only = types.size === 1 ? [...types][0] : (item.paperType || 'KRAFT');
+    return only === 'KRAFT' || only === 'VIRGIN' ? only : MIXED_CHOICE;
+};
 
 /**
- * Paper type for the whole board. "Mixed (M)" is a board with more than one
- * paper: choosing it opens the Box Designer, where each layer's paper is set,
- * and a board that already mixes papers shows as Mixed (M).
+ * Paper for the whole board: Kraft (the default), Virgin (every layer
+ * virgin) or Mixed. Mixed opens the Box Designer, where each layer's paper
+ * is chosen; any board that isn't all-kraft or all-virgin shows as Mixed.
  */
 function PaperTypeSelect({ item, onChange, onMixed, className }: { item: any; onChange: (v: string) => void; onMixed: () => void; className?: string }) {
-    const mixed = hasMixedPapers(item);
+    const choice = boardPaperChoice(item);
     return (
-        <Select
-            value={mixed ? MIXED_CHOICE : (item.paperType ?? 'KRAFT')}
-            onValueChange={v => (v === MIXED_CHOICE ? onMixed() : onChange(v))}
-        >
-            <SelectTrigger className={className} title={mixed ? 'Mixed papers - set per layer in the Box Designer' : undefined}><SelectValue /></SelectTrigger>
+        <Select value={choice} onValueChange={v => (v === MIXED_CHOICE ? onMixed() : onChange(v))}>
+            <SelectTrigger className={className} title={choice === MIXED_CHOICE ? 'Mixed - each layer is set in the Box Designer' : undefined}><SelectValue /></SelectTrigger>
             <SelectContent>
-                {PAPER_MATERIALS.map(m => <SelectItem key={m.value} value={m.value}>{PAPER_CHOICE_LABEL[m.value] || m.label}</SelectItem>)}
+                <SelectItem value="KRAFT">Kraft (K)</SelectItem>
+                <SelectItem value="VIRGIN">Virgin (V)</SelectItem>
                 <SelectItem value={MIXED_CHOICE}>Mixed (M)</SelectItem>
             </SelectContent>
         </Select>
@@ -389,11 +406,14 @@ const CostingTableRow = React.memo(({
                 </>)}
                 {collapsedGroups.calc ? (
                     <TableCell className={cn("border-x px-2 text-[0.625rem] leading-tight text-center", calc.rateMissing ? "bg-destructive/10 text-destructive" : "bg-primary/5")} title={calc.rateMissing ? "No global rate configured for this paper type/BF - costed at Rs. 0" : undefined}>
+                        <div className="text-muted-foreground tabular-nums" title="Deckle x sheet length (mm)">{sheetText(calc)}</div>
                         <div className="text-muted-foreground tabular-nums">{(calc.totalGsm || 0).toFixed(0)} gsm &middot; {(calc.paperWeight || 0).toFixed(0)} g</div>
                         <div className="font-bold tabular-nums">Rs. {formatAmount2((calc.paperCost || 0))}{calc.rateMissing && ' ⚠'}</div>
                         {(calc.transportCost || 0) > 0 && <div className="text-muted-foreground tabular-nums">+ Rs. {formatAmount2((calc.transportCost || 0))} tpt</div>}
                     </TableCell>
                 ) : (<>
+                <TableCell className="text-center font-medium bg-muted/20 border-r tabular-nums"><SheetDim mm={calc.sheetSizeL} /></TableCell>
+                <TableCell className="text-center font-medium bg-muted/20 border-r tabular-nums"><SheetDim mm={calc.sheetSizeB} /></TableCell>
                 <TableCell className="text-center font-medium bg-muted/20 border-r">{(calc.totalGsm || 0).toFixed(0)}</TableCell>
                 <TableCell className="text-center font-medium bg-muted/20 border-r">{(calc.paperWeight || 0).toFixed(1)}</TableCell>
                 <TableCell className={cn("text-center font-bold border-r", calc.rateMissing ? "bg-destructive/10 text-destructive" : "bg-primary/5")} title={calc.rateMissing ? "No global rate configured for this paper type/BF - costed at Rs. 0" : undefined}>
@@ -485,10 +505,13 @@ const CostingTableRow = React.memo(({
                         </>)}
                         {collapsedGroups.calc ? (
                             <TableCell className={cn("border-x px-2 text-[0.625rem] leading-tight text-center", accCalc.rateMissing && "bg-destructive/10 text-destructive")} title={accCalc.rateMissing ? "No global rate configured for this paper type/BF - costed at Rs. 0" : undefined}>
+                                <div className="text-muted-foreground tabular-nums">{sheetText(accCalc)}</div>
                                 <div className="text-muted-foreground tabular-nums">{(accCalc.totalGsm || 0).toFixed(0)} gsm &middot; {(accCalc.paperWeight || 0).toFixed(0)} g</div>
                                 <div className="tabular-nums">Rs. {formatAmount2((accCalc.paperCost || 0))}{accCalc.rateMissing && ' ⚠'}</div>
                             </TableCell>
                         ) : (<>
+                        <TableCell className="text-center bg-muted/20 border-r tabular-nums"><SheetDim mm={accCalc.sheetSizeL} /></TableCell>
+                        <TableCell className="text-center bg-muted/20 border-r tabular-nums"><SheetDim mm={accCalc.sheetSizeB} /></TableCell>
                         <TableCell className="text-center bg-muted/20 border-r">{(accCalc.totalGsm || 0).toFixed(0)}</TableCell>
                         <TableCell className="text-center bg-muted/20 border-r">{(accCalc.paperWeight || 0).toFixed(1)}</TableCell>
                         <TableCell className={cn("text-center border-r", accCalc.rateMissing && "bg-destructive/10 text-destructive")} title={accCalc.rateMissing ? "No global rate configured for this paper type/BF - costed at Rs. 0" : undefined}>
@@ -700,6 +723,7 @@ const CostingItemCard = React.memo(({
                 </DropdownMenu>
 
                 <div className="grid grid-cols-2 gap-2 pt-2 border-t text-[0.625rem] text-muted-foreground">
+                    <span className="col-span-2">Sheet (deckle × length): <span className="font-bold text-foreground">{sheetText(calc)}</span></span>
                     <span>T.GSM: <span className="font-bold text-foreground">{(calc.totalGsm || 0).toFixed(0)}</span></span>
                     <span className="text-right">Weight: <span className="font-bold text-foreground">{(calc.paperWeight || 0).toFixed(1)}g</span></span>
                 </div>
@@ -1410,7 +1434,7 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
     const ALWAYS = 40 + 200 + 110 + 80;             // checkbox, product, total, actions
     const spec = collapsedGroups.spec ? 170 : 600;  // L/B/H + pcs/ply/flute/type/bf/waste
     const gsm = collapsedGroups.gsm ? 150 : maxPly * 56;
-    const calc = collapsedGroups.calc ? 150 : 294;  // T.GSM, weight, gross, transport
+    const calc = collapsedGroups.calc ? 190 : 438;  // deckle, sheet length, T.GSM, weight, gross, transport
     return ALWAYS + spec + gsm + calc;
   }, [collapsedGroups, maxPly]);
 
@@ -1781,8 +1805,8 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
                                     {/* Costing: T.GSM through transport. */}
                                     <th
                                         rowSpan={collapsedGroups.calc ? 2 : 1}
-                                        colSpan={collapsedGroups.calc ? 1 : 4}
-                                        className={cn('text-center border-x font-bold text-foreground bg-primary/5 p-0', collapsedGroups.calc && 'min-w-[150px]')}
+                                        colSpan={collapsedGroups.calc ? 1 : 6}
+                                        className={cn('text-center border-x font-bold text-foreground bg-primary/5 p-0', collapsedGroups.calc && 'min-w-[190px]')}
                                     >
                                         <GroupToggle label="Costing" collapsed={collapsedGroups.calc} onToggle={() => toggleGroup('calc')} />
                                     </th>
@@ -1814,7 +1838,9 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
                                         <th className="text-center border-r min-w-[56px] bg-orange-50/30" title="Inner liner GSM">Bot</th>
                                     </>}
                                     {!collapsedGroups.calc && <>
-                                        <th className="text-center border-l min-w-[60px] bg-muted/20" title="Total GSM: outer/inner liners plus flutes (weighted 1.35x for corrugation) - drives the paper weight below">T.GSM</th>
+                                        <th className="text-center border-l min-w-[72px] bg-muted/20" title="Deckle: sheet width across the corrugator, mm. RSC = W + H + 20">Deckle</th>
+                                        <th className="text-center min-w-[72px] bg-muted/20" title="Sheet length (cut length), mm. RSC = 2L + 2W + 62">Sheet L</th>
+                                        <th className="text-center min-w-[60px] bg-muted/20" title="Total GSM: outer/inner liners plus flutes (weighted 1.35x for corrugation) - drives the paper weight below">T.GSM</th>
                                         <th className="text-center min-w-[70px] bg-muted/20" title="Total paper weight for all pieces in this row, including wastage">Weight (g)</th>
                                         <th className="text-center min-w-[84px] bg-primary/5 font-bold">Gross</th>
                                         <th className="text-center border-r min-w-[80px] bg-primary/5 font-bold">Transport</th>
