@@ -95,6 +95,7 @@ function CalculatorPageContent() {
                     companyProfile={companyProfile}
                     transportCost={previewData?.transportCost}
                     transportCostType={previewData?.transportCostType}
+                    rates={previewData?.rates}
                 />
             </Suspense>
         </div>

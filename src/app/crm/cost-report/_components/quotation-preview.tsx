@@ -16,6 +16,8 @@ import { drawPdfLetterhead } from '@/lib/pdf-letterhead';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Separator } from '@/components/ui/separator';
+import { hasMixedPapers } from '@/lib/box-engine';
+import { COSTING_PARAMS, ROW_PARAM_KEYS, costingDetail, ratesUsedLines, type CostingParamKey, type CostingRates } from '@/lib/costing-parameters';
 
 interface QuotationPreviewDialogProps {
   isOpen: boolean;
@@ -29,7 +31,13 @@ interface QuotationPreviewDialogProps {
   companyProfile: CompanyProfile;
   transportCost?: number;
   transportCostType?: 'Per Piece' | 'Per Consignment';
+  /** The rates the costing was priced at. Needed for the costing-parameter
+   *  details; without it those options are unavailable. */
+  rates?: CostingRates;
 }
+
+const NO_PARAMS = COSTING_PARAMS.reduce((o, p) => ({ ...o, [p.key]: false }), {} as Record<CostingParamKey, boolean>);
+const ALL_PARAMS = COSTING_PARAMS.reduce((o, p) => ({ ...o, [p.key]: true }), {} as Record<CostingParamKey, boolean>);
 
 export function QuotationPreviewDialog({ 
   isOpen, 
@@ -42,7 +50,8 @@ export function QuotationPreviewDialog({
   termsAndConditions = [], 
   companyProfile,
   transportCost = 0,
-  transportCostType = 'Per Consignment'
+  transportCostType = 'Per Consignment',
+  rates,
 }: QuotationPreviewDialogProps) {
   const printRef = useRef<HTMLDivElement>(null);
   const [isExporting, setIsExporting] = useState(false);
@@ -61,6 +70,26 @@ export function QuotationPreviewDialog({
 
   const selectedTerms = useMemo(() => (termsAndConditions || []).filter(t => t.isSelected), [termsAndConditions]);
 
+  // Costing parameters: the figures the price was built from. Off by default -
+  // they are internal numbers, shown only when chosen.
+  const [params, setParams] = useState<Record<CostingParamKey, boolean>>(NO_PARAMS);
+  const rowParamKeys = ROW_PARAM_KEYS.filter(k => params[k]);
+  const wantDetail = !!rates && (rowParamKeys.length > 0 || params.layers);
+  const columnCount = (options.showSN ? 1 : 0) + 1 + (options.showSpecs ? 1 : 0) + (options.showComposition ? 1 : 0)
+    + (options.showGross ? 1 : 0) + (options.showTransport ? 1 : 0) + (options.showRate ? 1 : 0);
+
+  /** The detail text for one row: the chosen parameters, then the layer table. */
+  const detailFor = (row: any, isAccessory: boolean) => {
+    if (!wantDetail || !rates) return null;
+    const d = costingDetail(row, rates, isAccessory);
+    if (!d) return null;
+    return {
+      line: rowParamKeys.map(k => d.values[k]).join('  ·  '),
+      layers: params.layers ? d.layers : [],
+    };
+  };
+  const ratesUsed = rates && params.ratesUsed ? ratesUsedLines(rates) : [];
+
   const getProductDisplayName = (productId: string) => {
     const product = products.find(p => p.id === productId);
     return product ? (product.materialCode ? `${product.name} (${product.materialCode})` : product.name) : 'Custom Item';
@@ -77,6 +106,9 @@ export function QuotationPreviewDialog({
     const display = layers.filter(l => l !== undefined && l !== null && String(l).trim() !== '').join('/');
     return display || 'N/A';
   };
+
+  /** A board of several papers is "Mixed papers"; the layers are in the Layer-by-layer breakdown. */
+  const paperLabel = (row: any) => hasMixedPapers(row) ? 'Mixed papers' : `${row.paperType} ${normalizeBF(row.paperBf)}`;
 
   const handlePrint = () => {
     const printableArea = printRef.current;
@@ -146,24 +178,33 @@ export function QuotationPreviewDialog({
             if (options.showSN) row.push(index + 1);
             row.push(getProductDisplayName(item.productId));
             if (options.showSpecs) row.push(`${item.l}x${item.b}x${item.h}\n${item.ply} Ply`);
-            if (options.showComposition) row.push(`${getGsmComposition(item)}\n${item.paperType} ${normalizeBF(item.paperBf)}`);
+            if (options.showComposition) row.push(`${getGsmComposition(item)}\n${paperLabel(item)}`);
             if (options.showGross) row.push(`Rs. ${formatAmount2(item.calculated?.paperCost)}`);
             if (options.showTransport) row.push(`Rs. ${formatAmount2(item.calculated?.transportCost)}`);
             if (options.showRate) row.push(`Rs. ${formatAmount2(item.totalItemCost)}`);
 
-            const accs = options.showAccessories ? (item.accessories || []).map((acc: any) => {
+            const detailRows = (d: ReturnType<typeof detailFor>) => {
+                if (!d) return [];
+                const text = [
+                    d.line,
+                    ...d.layers.map(l => `${l.layer}: ${l.paper} ${l.gsm} gsm ${l.takeUp !== '-' ? l.takeUp + ' ' : ''}= ${l.effectiveGsm} · ${l.weight} · ${l.rate}/kg = ${l.cost}`),
+                ].filter(Boolean).join('\n');
+                return text ? [[{ content: text, colSpan: tableHeaders.length, styles: { fontSize: 6.5, textColor: [70, 70, 70] as [number, number, number] } }]] : [];
+            };
+
+            const accs = options.showAccessories ? (item.accessories || []).flatMap((acc: any) => {
                 const accRow = [];
                 if (options.showSN) accRow.push('');
                 accRow.push(`-- ${acc.name}`);
                 if (options.showSpecs) accRow.push(`${acc.l}x${acc.b}x${acc.h}\n${acc.ply} Ply`);
-                if (options.showComposition) accRow.push(`${getGsmComposition(acc)}\n${acc.paperType} ${normalizeBF(acc.paperBf)}`);
+                if (options.showComposition) accRow.push(`${getGsmComposition(acc)}\n${paperLabel(acc)}`);
                 if (options.showGross) accRow.push(`Rs. ${formatAmount2(acc.calculated?.paperCost)}`);
                 if (options.showTransport) accRow.push('');
                 if (options.showRate) accRow.push('');
-                return accRow;
+                return [accRow, ...detailRows(detailFor(acc, true))];
             }) : [];
 
-            return [row, ...accs];
+            return [row, ...detailRows(detailFor(item, false)), ...accs];
         });
 
         // Add Transport if lump sum
@@ -193,6 +234,22 @@ export function QuotationPreviewDialog({
         });
 
         let currentY = (doc as any).lastAutoTable.finalY + 15;
+
+        if (ratesUsed.length > 0) {
+            if (currentY > 250) { doc.addPage(); currentY = 20; }
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(9);
+            doc.text('Rates used in this costing:', 14, currentY);
+            currentY += 5;
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(7.5);
+            ratesUsed.forEach(line => {
+                const lines = doc.splitTextToSize(line, pageWidth - 28);
+                doc.text(lines, 14, currentY);
+                currentY += lines.length * 3.8;
+            });
+            currentY += 6;
+        }
 
         if (options.showTerms && selectedTerms.length > 0) {
             if (currentY > 250) { doc.addPage(); currentY = 20; }
@@ -290,6 +347,30 @@ export function QuotationPreviewDialog({
 
             <div className="space-y-4 pt-4">
               <h3 className="text-sm font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4" /> Costing Parameters
+              </h3>
+              <Separator />
+              {rates ? (
+                <div className="space-y-3">
+                  <div className="flex gap-2">
+                    <Button type="button" variant="outline" size="sm" className="h-7 flex-1 text-[0.625rem]" onClick={() => setParams(ALL_PARAMS)}>Show all</Button>
+                    <Button type="button" variant="outline" size="sm" className="h-7 flex-1 text-[0.625rem]" onClick={() => setParams(NO_PARAMS)}>Hide all</Button>
+                  </div>
+                  {COSTING_PARAMS.map(p => (
+                    <div key={p.key} className="flex items-center justify-between">
+                      <Label htmlFor={`param-${p.key}`} className="text-xs cursor-pointer">{p.label}</Label>
+                      <Switch id={`param-${p.key}`} checked={params[p.key]} onCheckedChange={v => setParams(prev => ({ ...prev, [p.key]: v }))} />
+                    </div>
+                  ))}
+                  <p className="text-[0.625rem] text-muted-foreground leading-snug">Internal figures - turn them off before sending the quotation to a customer.</p>
+                </div>
+              ) : (
+                <p className="text-[0.625rem] text-muted-foreground">Open the preview from a costing to see its parameters.</p>
+              )}
+            </div>
+
+            <div className="space-y-4 pt-4">
+              <h3 className="text-sm font-bold uppercase tracking-wider text-muted-foreground flex items-center gap-2">
                 <CheckCircle2 className="h-4 w-4" /> Content Toggles
               </h3>
               <Separator />
@@ -365,7 +446,7 @@ export function QuotationPreviewDialog({
                                     {options.showComposition && (
                                         <TableCell className="text-center leading-tight">
                                             {getGsmComposition(item)} <br/>
-                                            <span className="text-[0.625rem] text-muted-foreground font-normal">{item.paperType} {normalizeBF(item.paperBf)}</span>
+                                            <span className="text-[0.625rem] text-muted-foreground font-normal">{paperLabel(item)}</span>
                                         </TableCell>
                                     )}
                                     {options.showGross && <TableCell className="text-center">Rs. {formatAmount2(item.calculated?.paperCost)}</TableCell>}
@@ -373,7 +454,34 @@ export function QuotationPreviewDialog({
                                     {options.showRate && <TableCell className="text-right font-bold">Rs. {formatAmount2(item.totalItemCost)}</TableCell>}
                                 </TableRow>
                             );
-                            const accRows = options.showAccessories ? (item.accessories || []).map((acc: any) => (
+                            const detailRow = (key: string, d: ReturnType<typeof detailFor>) => d && (
+                                <TableRow key={`${key}-detail`} className="border-black/5 hover:bg-transparent">
+                                    <TableCell colSpan={columnCount} className="py-1.5 pl-6 text-[0.5625rem] leading-snug text-neutral-600">
+                                        {d.line && <div>{d.line}</div>}
+                                        {d.layers.length > 0 && (
+                                            <table className="mt-1 w-full border-collapse text-[0.5625rem]">
+                                                <thead>
+                                                    <tr className="text-left text-neutral-500">
+                                                        <th className="pr-2 font-semibold">Layer</th><th className="pr-2 font-semibold">Paper</th><th className="pr-2 font-semibold text-right">GSM</th>
+                                                        <th className="pr-2 font-semibold text-right">Take-up</th><th className="pr-2 font-semibold text-right">Eff. GSM</th><th className="pr-2 font-semibold text-right">Weight</th>
+                                                        <th className="pr-2 font-semibold text-right">Rate + conv./kg</th><th className="font-semibold text-right">Cost</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody>
+                                                    {d.layers.map((l, i) => (
+                                                        <tr key={i}>
+                                                            <td className="pr-2">{l.layer}</td><td className="pr-2">{l.paper}</td><td className="pr-2 text-right">{l.gsm}</td>
+                                                            <td className="pr-2 text-right">{l.takeUp}</td><td className="pr-2 text-right">{l.effectiveGsm}</td><td className="pr-2 text-right">{l.weight}</td>
+                                                            <td className="pr-2 text-right">{l.rate}</td><td className="text-right">{l.cost}</td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        )}
+                                    </TableCell>
+                                </TableRow>
+                            );
+                            const accRows = options.showAccessories ? (item.accessories || []).flatMap((acc: any) => [(
                                 <TableRow key={acc.id} className="bg-muted/5 italic border-black/5 border-dashed hover:bg-transparent">
                                     {options.showSN && <TableCell></TableCell>}
                                     <TableCell className="pl-6 text-muted-foreground">— {acc.name}</TableCell>
@@ -386,15 +494,15 @@ export function QuotationPreviewDialog({
                                     {options.showComposition && (
                                         <TableCell className="text-center text-muted-foreground leading-tight">
                                             {getGsmComposition(acc)} <br/>
-                                            <span className="text-[0.5625rem] font-normal">{acc.paperType} {normalizeBF(acc.paperBf)}</span>
+                                            <span className="text-[0.5625rem] font-normal">{paperLabel(acc)}</span>
                                         </TableCell>
                                     )}
                                     {options.showGross && <TableCell className="text-center text-muted-foreground">Rs. {formatAmount2(acc.calculated?.paperCost)}</TableCell>}
                                     {options.showTransport && <TableCell className="text-center"></TableCell>}
                                     {options.showRate && <TableCell className="text-right text-muted-foreground"></TableCell>}
                                 </TableRow>
-                            )) : [];
-                            return [mainRow, ...accRows];
+                            ), detailRow(acc.id, detailFor(acc, true))]) : [];
+                            return [mainRow, detailRow(item.id, detailFor(item, false)), ...accRows];
                         })}
                         {transportCostType === 'Per Consignment' && transportCost > 0 && options.showRate && (
                             <TableRow className="border-t border-black/10 hover:bg-transparent">
@@ -409,6 +517,13 @@ export function QuotationPreviewDialog({
                         )}
                     </TableBody>
                 </Table>
+
+                {ratesUsed.length > 0 && (
+                    <div className="mt-8 text-[0.625rem] leading-relaxed text-neutral-700">
+                        <p className="font-bold uppercase tracking-wide mb-1">Rates used in this costing</p>
+                        {ratesUsed.map((line, i) => <p key={i}>{line}</p>)}
+                    </div>
+                )}
 
                 {options.showTerms && selectedTerms.length > 0 && (
                     <div className="mt-16">

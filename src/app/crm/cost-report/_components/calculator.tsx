@@ -70,7 +70,7 @@ import { calculateItemCost as sharedCalculateItemCost } from '@/lib/cost-calcula
 import type { RateContext } from '@/lib/box-engine';
 import {
   PAPER_MATERIALS, FLUTE_PROFILES, DEFAULT_FLUTE_PROFILE, deriveLayers,
-  projectLayersToLegacy, resolveTakeUp, applyLegacyFieldToLayers,
+  projectLayersToLegacy, resolveTakeUp, applyLegacyFieldToLayers, hasMixedPapers,
 } from '@/lib/box-engine';
 import { useAuth } from '@/hooks/use-auth';
 import { useOwnershipScope } from '@/hooks/use-ownership-scope';
@@ -318,14 +318,25 @@ const CostingTableRow = React.memo(({
                     )}
                 </TableCell>
                 <TableCell className="border-r px-2">
+                    {hasMixedPapers(item) ? (
+                        // Several papers in one board: one dropdown can't say which
+                        // layer is which, so each layer is set in the Box Designer.
+                        <button
+                            type="button"
+                            onClick={() => onOpenDesigner(index)}
+                            title="Mixed papers - open the Box Designer to set each layer's paper"
+                            className="h-8 w-full text-[0.625rem] font-bold rounded border bg-card hover:bg-muted/40"
+                        >
+                            Mixed · per layer
+                        </button>
+                    ) : (
                     <Select value={item.paperType ?? 'KRAFT'} onValueChange={v => onItemChange(index, 'paperType', v)}>
                         <SelectTrigger className="h-8 px-2 text-[0.625rem]"><SelectValue/></SelectTrigger>
                         <SelectContent>
-                            <SelectItem value="KRAFT">Kraft (K)</SelectItem>
-                            <SelectItem value="VIRGIN">Virgin (V)</SelectItem>
-                            <SelectItem value="VIRGIN & KRAFT">Mixed (M)</SelectItem>
+                            {PAPER_MATERIALS.map(m => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
                         </SelectContent>
                     </Select>
+                    )}
                 </TableCell>
                 <TableCell className="border-r px-2">
                     <Select value={normalizeBF(item.paperBf)} onValueChange={v => onItemChange(index, 'paperBf', v)}>
@@ -618,14 +629,23 @@ const CostingItemCard = React.memo(({
                     </div>
                     <div>
                         <Label className="text-[0.5625rem]">Paper Type</Label>
+                        {hasMixedPapers(item) ? (
+                            <button
+                                type="button"
+                                onClick={() => onOpenDesigner(index)}
+                                title="Mixed papers - open the Box Designer to set each layer's paper"
+                                className="h-9 w-full text-xs font-bold rounded border bg-card hover:bg-muted/40"
+                            >
+                                Mixed · per layer
+                            </button>
+                        ) : (
                         <Select value={item.paperType ?? 'KRAFT'} onValueChange={v => onItemChange(index, 'paperType', v)}>
                             <SelectTrigger className="h-9 text-xs"><SelectValue/></SelectTrigger>
                             <SelectContent>
-                                <SelectItem value="KRAFT">Kraft (K)</SelectItem>
-                                <SelectItem value="VIRGIN">Virgin (V)</SelectItem>
-                                <SelectItem value="VIRGIN & KRAFT">Mixed (M)</SelectItem>
+                                {PAPER_MATERIALS.map(m => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
                             </SelectContent>
                         </Select>
+                        )}
                     </div>
                 </div>
 
@@ -1139,6 +1159,20 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
             description: `${incompleteCount} row(s) are missing Length/Width and will save at Rs. 0 - they're highlighted in the table.`,
         });
     }
+    // A missing rate prices that paper at Rs. 0, so the quotation would go
+    // out far too cheap. Refuse to save until every rate the rows use is set.
+    const missingRate = items
+        .map((i, n) => ({ n: n + 1, missing: !!i.calculated?.rateMissing || (i.accessories || []).some(a => a.calculated?.rateMissing) }))
+        .filter(r => r.missing)
+        .map(r => r.n);
+    if (missingRate.length > 0) {
+        toast({
+            title: 'Paper rate missing',
+            description: `Row ${missingRate.join(', ')} has a paper with no rate, so it would be priced at Rs. 0. Enter the rate under ${isEditingSaved ? 'Rates of this costing' : 'Global Rates'}; for a "Mixed" row, set each layer's paper in the Box Designer. Then save again.`,
+            variant: 'destructive',
+        });
+        return;
+    }
     setIsSaving(true);
     try {
         const party = parties.find(p => p.id === selectedPartyId);
@@ -1344,7 +1378,17 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
         items: items.filter(i => selectedForPrint.has(i.id)).map(i => ({...i, totalItemCost: (i.calculated.paperCost || 0) + (i.calculated.transportCost || 0) + (i.accessories?.reduce((sum: number, a: any) => sum + (a.calculated?.paperCost || 0), 0) || 0)})),
         termsAndConditions,
         transportCost: Number(transportCost) || 0,
-        transportCostType: transportCostType
+        transportCostType: transportCostType,
+        rates: {
+            kraftPaperCosts,
+            virginPaperCost: Number(virginPaperCost) || 0,
+            conversionCost: Number(conversionCost) || 0,
+            accessoryConversionCost: Number(accessoryConversionCost) || 0,
+            otherPaperCosts,
+            fluteTakeUps,
+            transportCost: Number(transportCost) || 0,
+            transportCostType,
+        },
     });
   };
 

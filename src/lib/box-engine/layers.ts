@@ -58,6 +58,19 @@ export const plyToLayerCount = (ply: number): number => {
   return depth > 0 ? depth + 1 : 2;
 };
 
+/** The old flat-field "Mixed" paper type. It names no single paper, so it
+ *  has no rate: which layer is which paper is set per layer in the Box
+ *  Designer, never assumed. */
+export const MIXED_PAPER = 'VIRGIN & KRAFT';
+
+/** True when the board uses more than one paper (or is the old "Mixed"),
+ *  so a single paper dropdown can't describe it. */
+export const hasMixedPapers = (item: any): boolean => {
+  if (isLegacyItem(item)) return item?.paperType === MIXED_PAPER;
+  const types = new Set(deriveLayers(item).filter(l => (parseFloat(l.gsm) || 0) > 0).map(l => l.paperType));
+  return types.size > 1;
+};
+
 /** Expand an old-style item into an explicit layer stack. */
 export const deriveLayersFromLegacy = (item: any): BoxLayer[] => {
   const ply = parseInt(item?.ply, 10) || 0;
@@ -267,6 +280,8 @@ export const applyLegacyFieldToLayers = (item: object | null | undefined, field:
     return layers.map(l => (normalizeBF(l.bf) === prev ? { ...l, bf: next } : l));
   }
   if (field === 'paperType') {
+    // The dashboard dropdown is for a single-paper board; a board with
+    // several papers is edited layer by layer in the Box Designer instead.
     const prev = layers[0].paperType;
     return layers.map(l => (l.paperType === prev ? { ...l, paperType: v } : l));
   }

@@ -77,7 +77,17 @@ export default function CostReportHistoryPage() {
             items: itemsWithCost,
             termsAndConditions: report.termsAndConditions || [],
             transportCost: report.transportCost || 0,
-            transportCostType: report.transportCostType || 'Per Consignment'
+            transportCostType: report.transportCostType || 'Per Consignment',
+            rates: {
+                kraftPaperCosts: kCosts,
+                virginPaperCost: Number(vCost) || 0,
+                conversionCost: Number(cCost) || 0,
+                accessoryConversionCost: Number(aCCost) || 0,
+                otherPaperCosts: report.otherPaperCosts || {},
+                fluteTakeUps: report.fluteTakeUps || {},
+                transportCost: Number(tCost) || 0,
+                transportCostType: tType,
+            },
         });
         setIsPreviewOpen(true);
     };
@@ -124,6 +134,7 @@ export default function CostReportHistoryPage() {
                     companyProfile={companyProfile}
                     transportCost={previewData?.transportCost}
                     transportCostType={previewData?.transportCostType}
+                    rates={previewData?.rates}
                 />
             </Suspense>
         </div>
