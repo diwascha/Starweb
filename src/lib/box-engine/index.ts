@@ -30,7 +30,7 @@ export {
 } from './constants';
 export {
   deriveLayers, deriveLayersFromLegacy, projectLayersToLegacy, describeLayers,
-  makeLayer, sanitizeLayers, isLegacyItem, resolveGeometry, plyToLayerCount,
+  makeLayer, sanitizeLayers, isLegacyItem, resolveGeometry, plyToLayerCount, applyLegacyFieldToLayers,
 } from './layers';
 export { calculateLayers, consolidateMaterials, resolveLayerRate, layerTakeUp, resolveTakeUp } from './cost';
 export { calculateStrength, calculateBurst, calculateEct, calculateCaliper, resolveDerating } from './strength';

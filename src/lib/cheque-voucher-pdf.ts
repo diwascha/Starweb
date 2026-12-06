@@ -27,6 +27,9 @@ export interface ChequeVoucherPdfInput {
     remarks?: string;
     account?: { type?: string; bankName?: string; accountNumber?: string } | null;
     splits: { chequeNumber?: string; chequeDate: Date; amount: number | string }[];
+    invoiceNumber?: string;
+    invoiceDate?: Date | null;
+    invoiceAmount?: number;
 }
 
 export const buildChequeVoucherPdf = async (
@@ -110,6 +113,12 @@ export const buildChequeVoucherPdf = async (
     }
     field('Voucher date (BS)', nepaliDate, M, colW - 6);
     field('Voucher date (AD)', adDate, M + colW, colW - 6);
+    y += 11;
+    field('Invoice number', v.invoiceNumber || '-', M, colW - 6);
+    field('Invoice date', v.invoiceDate
+        ? `${toNepaliDate(v.invoiceDate.toISOString())} BS · ${v.invoiceDate.toLocaleDateString('en-CA')}`
+        : '-', M + colW, colW * 2 - 6);
+    field('Invoice amount', v.invoiceAmount ? `Rs. ${money(v.invoiceAmount)}` : '-', M + colW * 3, colW - 6);
     y += 10;
 
     doc.setDrawColor(RULE);

@@ -48,6 +48,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { useOwnershipScope } from '@/hooks/use-ownership-scope';
 import { cn, normalizeBF } from '@/lib/utils';
+import { activeUnitsFor, canonicalUnit, managedUnits } from '@/lib/units';
 
 const paperTypes = ['Kraft Paper', 'Virgin Paper'];
 const bfOptions = ['16 BF', '18 BF', '20 BF', '22 BF'];
@@ -125,8 +126,15 @@ export default function RawMaterialsPage() {
     if (!user || !form.name || !form.type) return;
     try {
         const isPaper = paperTypes.includes(form.type);
+        // Keep only units that still exist, in their managed spelling.
+        const units = activeUnitsFor(form.units, uoms);
+        if (units.length === 0) {
+            toast({ title: 'Choose a unit', description: 'Select at least one current unit of measurement.', variant: 'destructive' });
+            return;
+        }
         const payload = {
             ...form,
+            units,
             bf: isPaper ? normalizeBF(form.bf) : '',
             lastModifiedBy: user.username,
             ownership: 'Both'
@@ -377,20 +385,36 @@ export default function RawMaterialsPage() {
                   <div className="space-y-1.5">
                       <Label className="text-[0.625rem] font-black uppercase text-muted-foreground tracking-widest px-1">Authorized Units</Label>
                       <div className="flex flex-wrap gap-2 p-3 border-2 rounded-xl bg-muted/50">
-                          {['Kg', 'Ton', 'Piece', 'Roll', 'Packet', 'Set', 'Ltr'].map(u => (
+                          {managedUnits(uoms).map(u => {
+                              const selected = form.units.some(x => x.toLowerCase() === u.toLowerCase());
+                              return (
                               <button
                                   key={u}
                                   type="button"
-                                  onClick={() => setForm(p => ({...p, units: p.units.includes(u) ? p.units.filter(x => x !== u) : [...p.units, u]}))}
+                                  onClick={() => setForm(p => ({...p, units: selected ? p.units.filter(x => x.toLowerCase() !== u.toLowerCase()) : [...p.units, u]}))}
                                   className={cn(
                                       "px-3 py-1.5 rounded-full text-[0.625rem] font-black uppercase tracking-tight transition-all border-2",
-                                      form.units.includes(u) ? "bg-primary text-white border-primary shadow-lg shadow-primary/20" : "bg-card text-muted-foreground border-border hover:border-primary/30"
+                                      selected ? "bg-primary text-white border-primary shadow-lg shadow-primary/20" : "bg-card text-muted-foreground border-border hover:border-primary/30"
                                   )}
                               >
                                   {u}
                               </button>
+                              );
+                          })}
+                          {/* Units on this material that were since removed in Settings: shown so they can be cleared. */}
+                          {form.units.filter(x => !canonicalUnit(x, uoms)).map(u => (
+                              <button
+                                  key={`stale-${u}`}
+                                  type="button"
+                                  title="This unit was removed in Settings - click to remove it from the material"
+                                  onClick={() => setForm(p => ({...p, units: p.units.filter(x => x !== u)}))}
+                                  className="px-3 py-1.5 rounded-full text-[0.625rem] font-black uppercase tracking-tight border-2 border-destructive text-destructive line-through"
+                              >
+                                  {u} ✕
+                              </button>
                           ))}
                       </div>
+                      <p className="text-[0.5625rem] text-muted-foreground px-1">Units are managed in Settings &gt; General.</p>
                   </div>
               </div>
               <DialogFooter className="border-t pt-4">

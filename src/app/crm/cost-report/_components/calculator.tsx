@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import type { 
   Product, 
   Party, 
@@ -70,7 +70,7 @@ import { calculateItemCost as sharedCalculateItemCost } from '@/lib/cost-calcula
 import type { RateContext } from '@/lib/box-engine';
 import {
   PAPER_MATERIALS, FLUTE_PROFILES, DEFAULT_FLUTE_PROFILE, deriveLayers,
-  projectLayersToLegacy, resolveTakeUp,
+  projectLayersToLegacy, resolveTakeUp, applyLegacyFieldToLayers,
 } from '@/lib/box-engine';
 import { useAuth } from '@/hooks/use-auth';
 import { useOwnershipScope } from '@/hooks/use-ownership-scope';
@@ -837,16 +837,23 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
     isAccessory: false,
   }), [kraftPaperCosts, virginPaperCost, otherPaperCosts, fluteTakeUps, conversionCost, accessoryConversionCost, transportCost, transportCostType]);
 
+  // A saved costing is priced at the rates it was saved with, not at today's
+  // global rates - otherwise reopening it silently reprices every row.
+  const isEditingSaved = !!reportToEdit;
+  const applyGlobalRates = useCallback((v: CostSetting) => {
+      setKraftPaperCosts(v.kraftPaperCosts || {});
+      setVirginCost(v.virginPaperCost || '');
+      setConversionCost(v.conversionCost || '');
+      setAccessoryConversionCost(v.accessoryConversionCost || '');
+      setOtherPaperCosts(v.otherPaperCosts || {});
+      setFluteTakeUps(v.fluteTakeUps || {});
+  }, []);
+
   useEffect(() => {
     const unsubCostSettings = onSettingUpdate('costing', (s) => {
         if (s?.value) {
             setCostSettings(s.value);
-            setKraftPaperCosts(s.value.kraftPaperCosts || {});
-            setVirginCost(s.value.virginPaperCost || '');
-            setConversionCost(s.value.conversionCost || '');
-            setAccessoryConversionCost(s.value.accessoryConversionCost || '');
-            setOtherPaperCosts(s.value.otherPaperCosts || {});
-            setFluteTakeUps(s.value.fluteTakeUps || {});
+            if (!isEditingSaved) applyGlobalRates(s.value);
             setTermsAndConditions(prev => prev.length === 0 ? (s.value.termsAndConditions || []) : prev);
         }
     });
@@ -854,7 +861,7 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
     const unsubDeals = onDealsUpdate(setDeals);
     const unsubReports = onCostReportsUpdate((data) => setCostReports(data.filter(r => inScope(r.ownership))));
     return () => { unsubCostSettings(); unsubParties(); unsubDeals(); unsubReports(); };
-  }, [inScope]);
+  }, [inScope, isEditingSaved, applyGlobalRates]);
 
   const handleSaveMasterTerms = async (newTerms: CostReportTerm[]) => {
       if (!user) return;
@@ -875,33 +882,43 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
       if (!reportToEdit) {
           generateNextCostReportNumber(costReports).then(setReportNumber);
           if (initialPartyId) setSelectedPartyId(initialPartyId);
-      } else {
-          setReportNumber(reportToEdit.reportNumber);
-          setReportDate(new Date(reportToEdit.reportDate));
-          setSelectedPartyId(reportToEdit.partyId);
-          setSelectedDealId(reportToEdit.dealId || '');
-          setValidUntilBS(reportToEdit.validUntilBS || '');
-          setRemarks(reportToEdit.remarks || '');
-          setStatus(reportToEdit.status || 'Draft');
-          setTermsAndConditions(reportToEdit.termsAndConditions || []);
-          setOtherPaperCosts(reportToEdit.otherPaperCosts || {});
-          setFluteTakeUps(reportToEdit.fluteTakeUps || {});
-          const kCosts = reportToEdit.kraftPaperCosts || {};
-          const vCost = Number(reportToEdit.virginPaperCost) || 0;
-          const cCost = Number(reportToEdit.conversionCost) || 0;
-          const tCost = Number(reportToEdit.transportCost) || 0;
-          const tType = reportToEdit.transportCostType || 'Per Consignment';
-
-          setItems(reportToEdit.items.map((item: any) => ({
-              ...item,
-              calculated: calculateItemCost(item, kCosts, vCost, cCost, tCost, tType),
-              accessories: (item.accessories || []).map((acc: any) => ({
-                  ...acc,
-                  calculated: calculateItemCost(acc, kCosts, vCost, cCost, tCost, tType, true)
-              }))
-          })));
       }
-  }, [reportToEdit, costReports, calculateItemCost, initialPartyId]);
+  }, [reportToEdit, costReports, initialPartyId]);
+
+  // Load a saved costing once per report. This used to re-run on every
+  // snapshot of the reports list and every rate change, which reset the
+  // rows mid-edit - the costing looked impossible to edit after saving.
+  const loadedReportIdRef = useRef<string | null>(null);
+  useEffect(() => {
+      if (!reportToEdit || loadedReportIdRef.current === reportToEdit.id) return;
+      loadedReportIdRef.current = reportToEdit.id;
+      setReportNumber(reportToEdit.reportNumber);
+      setReportDate(new Date(reportToEdit.reportDate));
+      setSelectedPartyId(reportToEdit.partyId);
+      setSelectedDealId(reportToEdit.dealId || '');
+      setValidUntilBS(reportToEdit.validUntilBS || '');
+      setRemarks(reportToEdit.remarks || '');
+      setStatus(reportToEdit.status || 'Draft');
+      setTermsAndConditions(reportToEdit.termsAndConditions || []);
+      // The rates this costing was saved with. The recalculation effect
+      // reprices the rows from these once they land in state.
+      setKraftPaperCosts(reportToEdit.kraftPaperCosts || {});
+      setVirginCost(reportToEdit.virginPaperCost ?? '');
+      setConversionCost(reportToEdit.conversionCost ?? '');
+      setAccessoryConversionCost(reportToEdit.accessoryConversionCost ?? '');
+      setTransportCost(reportToEdit.transportCost ?? '');
+      setTransportCostType(reportToEdit.transportCostType || 'Per Consignment');
+      setOtherPaperCosts(reportToEdit.otherPaperCosts || {});
+      setFluteTakeUps(reportToEdit.fluteTakeUps || {});
+      setItems(reportToEdit.items.map((item: any) => ({
+          ...item,
+          calculated: sharedCalculateItemCost(item, reportToEdit.kraftPaperCosts || {}, Number(reportToEdit.virginPaperCost) || 0, Number(reportToEdit.conversionCost) || 0, Number(reportToEdit.transportCost) || 0, reportToEdit.transportCostType || 'Per Consignment', false, Number(reportToEdit.accessoryConversionCost) || 0, reportToEdit.otherPaperCosts || {}, reportToEdit.fluteTakeUps || {}),
+          accessories: (item.accessories || []).map((acc: any) => ({
+              ...acc,
+              calculated: sharedCalculateItemCost(acc, reportToEdit.kraftPaperCosts || {}, Number(reportToEdit.virginPaperCost) || 0, Number(reportToEdit.conversionCost) || 0, Number(reportToEdit.transportCost) || 0, reportToEdit.transportCostType || 'Per Consignment', true, Number(reportToEdit.accessoryConversionCost) || 0, reportToEdit.otherPaperCosts || {}, reportToEdit.fluteTakeUps || {}),
+          })),
+      })));
+  }, [reportToEdit]);
 
   const mapProductToItem = useCallback((product: Product): CostReportItem => {
     const spec = product.specification || {};
@@ -1021,11 +1038,19 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
                 item.accessories = item.accessories?.filter((_: any, i: number) => i !== v);
             } else {
                 const acc = { ...item.accessories![accIdx], [subField]: v.v };
+                const accLayers = applyLegacyFieldToLayers(item.accessories![accIdx], subField, v.v);
+                if (accLayers) Object.assign(acc, { layers: accLayers, ...projectLayersToLegacy(accLayers) });
                 acc.calculated = calculateItemCost(acc, kraftPaperCosts, Number(virginPaperCost) || 0, Number(conversionCost) || 0, Number(transportCost) || 0, transportCostType, true);
-                item.accessories![accIdx] = acc;
+                item.accessories = item.accessories!.map((a, i) => (i === accIdx ? acc : a));
             }
         } else {
-            item = { ...item, [f]: f === 'paperBf' ? normalizeBF(v) : v };
+            const value = f === 'paperBf' ? normalizeBF(v) : v;
+            // A row built in the Box Designer is costed from its layer stack,
+            // so the dashboard cell has to change the stack too - otherwise
+            // the cell updates and the price doesn't.
+            const nextLayers = applyLegacyFieldToLayers(item, f, value);
+            item = { ...item, [f]: value };
+            if (nextLayers) Object.assign(item, { layers: nextLayers, ...projectLayersToLegacy(nextLayers) });
             if (f === 'productId') {
                 const product = products.find((p: Product) => p.id === v);
                 if (product) item = mapProductToItem(product);
@@ -1156,7 +1181,9 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
 
         // Persist global rates to settings - only for users allowed to change
         // them; a CRM user without edit rights still saves their report.
-        if (canEditCosting) await updateCostSettings({
+        // Re-saving an old costing keeps its own rates and must not push
+        // them back over today's global rates.
+        if (canEditCosting && !reportToEdit) await updateCostSettings({
             kraftPaperCosts,
             virginPaperCost: Number(virginPaperCost) || 0,
             conversionCost: Number(conversionCost) || 0,
@@ -1445,11 +1472,21 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
                         </SetupSection>
 
                         <SetupSection
-                            title="Global Rates (NPR)"
+                            title={isEditingSaved ? 'Rates of this costing (NPR)' : 'Global Rates (NPR)'}
                             open={!!openSetupSections.rates}
                             onToggle={() => toggleSetupSection('rates')}
                             summary={`${Object.keys(kraftPaperCosts).length} BF rates · conv ${conversionCost || 0}`}
                         >
+                            {isEditingSaved && (
+                                <div className="mb-3 rounded-md border bg-muted/40 p-2 text-[0.625rem] leading-snug text-muted-foreground">
+                                    These are the rates this costing was saved with. Changes here apply to this costing only.
+                                    {costSettings && (
+                                        <Button type="button" variant="link" className="h-auto p-0 pl-1 text-[0.625rem]" onClick={() => applyGlobalRates(costSettings)}>
+                                            Use current global rates instead
+                                        </Button>
+                                    )}
+                                </div>
+                            )}
                             <div className="grid grid-cols-2 gap-4">
                                 <div className="space-y-2 col-span-2">
                                     <Label className="text-[0.625rem] font-bold text-muted-foreground">KRAFT BF RATES</Label>

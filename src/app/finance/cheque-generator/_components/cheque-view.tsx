@@ -21,6 +21,9 @@ interface ChequeViewProps {
   remarks?: string;
   account?: Account | null;
   splits: SplitDetail[];
+  invoiceNumber?: string;
+  invoiceDate?: Date | null;
+  invoiceAmount?: number;
 }
 
 /** Mono print palette. Explicit hex only — html2canvas cannot parse oklch(). */
@@ -50,7 +53,10 @@ export function ChequeView({
     payeePan, 
     remarks, 
     account, 
-    splits 
+    splits,
+    invoiceNumber,
+    invoiceDate,
+    invoiceAmount,
 }: ChequeViewProps) {
   // Was a hand-rolled subscription that overrode two fields with hardcoded
   // fallbacks: a Nepali name abbreviated differently from the registry's
@@ -138,6 +144,16 @@ export function ChequeView({
         )}
         <MetaField label="Voucher date (BS)">{nepaliDate}</MetaField>
         <MetaField label="Voucher date (AD)">{adDate}</MetaField>
+
+        <MetaField label="Invoice number">
+          <span className="font-mono">{invoiceNumber || '—'}</span>
+        </MetaField>
+        <MetaField label="Invoice date">
+          {invoiceDate ? `${toNepaliDate(invoiceDate.toISOString())} BS · ${format(invoiceDate, 'dd MMM yyyy')}` : '—'}
+        </MetaField>
+        <MetaField label="Invoice amount">
+          {invoiceAmount ? `Rs. ${money(invoiceAmount)}` : '—'}
+        </MetaField>
       </section>
 
       {/* Instrument schedule — ruled rows, no striping */}

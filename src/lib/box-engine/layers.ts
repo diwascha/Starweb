@@ -234,3 +234,54 @@ export const resolveGeometry = (item: any): BoxGeometry => {
 
   return { l, b, h, pcs, sheetSizeL: sL, sheetSizeB: sB, sheetArea: (sL * sB) / 1000000, isBox };
 };
+
+/**
+ * Carry an edit made to one of the flat fields (the Costing Dashboard's
+ * columns) into an explicit layer stack.
+ *
+ * Once a row has `layers` - set by the Box Designer or copied from a catalog
+ * product - `deriveLayers` costs from the stack and ignores the flat fields,
+ * so typing a new GSM, ply or BF into the dashboard changed the cell but not
+ * the price. Returns the updated stack, or null when the row has no stack
+ * (the flat fields already drive it) or the field isn't part of the board.
+ */
+export const applyLegacyFieldToLayers = (item: object | null | undefined, field: string, value: unknown): BoxLayer[] | null => {
+  const stack = (item as { layers?: unknown } | null | undefined)?.layers;
+  const layers = Array.isArray(stack) && stack.length ? (stack as BoxLayer[]) : undefined;
+  if (!layers) return null;
+  const v = value == null ? '' : String(value);
+  const last = layers.length - 1;
+
+  if (field === 'bottomGsm') {
+    return layers.map((l, i) => (i === last ? { ...l, gsm: v } : l));
+  }
+  const slot = LEGACY_STACK.findIndex(s => s.field === field);
+  if (slot >= 0) {
+    return slot < last ? layers.map((l, i) => (i === slot ? { ...l, gsm: v } : l)) : layers;
+  }
+  // One value for the whole board: change the layers that shared the
+  // outer liner's value, and leave deliberately different ones alone.
+  if (field === 'paperBf') {
+    const prev = normalizeBF(layers[0].bf);
+    const next = normalizeBF(v);
+    return layers.map(l => (normalizeBF(l.bf) === prev ? { ...l, bf: next } : l));
+  }
+  if (field === 'paperType') {
+    const prev = layers[0].paperType;
+    return layers.map(l => (l.paperType === prev ? { ...l, paperType: v } : l));
+  }
+  if (field === 'ply') {
+    const count = plyToLayerCount(parseInt(v, 10) || 0);
+    if (count === layers.length) return layers;
+    const body = layers.slice(0, last);
+    const inner = layers[last];
+    const kinds = count > 2 ? LEGACY_STACK.slice(0, count - 1).map(s => s.kind) : ['liner' as const];
+    const nextBody = kinds.map((kind, i) => {
+      if (body[i]?.kind === kind) return body[i];
+      const sibling = [...body].reverse().find(l => l.kind === kind) || (kind === 'liner' ? inner : undefined);
+      return makeLayer(kind, sibling);
+    });
+    return [...nextBody, inner];
+  }
+  return null;
+};

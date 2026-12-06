@@ -14,6 +14,7 @@
 
 import { normalizeBF } from './utils';
 import type { PurchaseOrder } from './types';
+import { sumQuantitiesByUnit } from './units';
 
 /** Material types that get the wide paper table (size / GSM / BF columns).
  *  Exact membership, deliberately: the PDF used to test
@@ -52,12 +53,7 @@ export const displayNameFor = (item: any, isPaper: boolean, type: string): strin
     return item.grade ? `${type} — ${item.grade}` : type;
 };
 
-const sumByUnit = (items: any[]): Record<string, number> =>
-    items.reduce((acc: Record<string, number>, item: any) => {
-        const q = parseFloat(item.quantity);
-        if (!isNaN(q) && q > 0) acc[item.unit] = (acc[item.unit] || 0) + q;
-        return acc;
-    }, {});
+const sumByUnit = (items: any[]): Record<string, number> => sumQuantitiesByUnit(items);
 
 const unitTotalsText = (totals: Record<string, number>, separator = '  /  '): string =>
     Object.entries(totals)

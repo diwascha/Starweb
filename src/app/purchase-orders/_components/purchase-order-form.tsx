@@ -8,7 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import type { RawMaterial, PurchaseOrder, PurchaseOrderStatus, Amendment, UnitOfMeasurement, Party, PartyType, AccountOwnership } from '@/lib/types';
 import { useRouter } from 'next/navigation';
-import { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { useToast } from '@/hooks/use-toast';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { CalendarIcon, PlusCircle, Trash2, Check, ChevronsUpDown, Edit, X, ChevronDown, Save, Loader2 } from 'lucide-react';
@@ -27,6 +27,7 @@ import { useOwnershipScope } from '@/hooks/use-ownership-scope';
 import { onRawMaterialsUpdate, addRawMaterial, renameCategory, deleteCategory } from '@/services/raw-material-service';
 import { onPurchaseOrdersUpdate, addPurchaseOrder, updatePurchaseOrder } from '@/services/purchase-order-service';
 import { onUomsUpdate, addUom } from '@/services/uom-service';
+import { activeUnitsFor, managedUnits, sumQuantitiesByUnit } from '@/lib/units';
 import { Badge } from '@/components/ui/badge';
 import { onPartiesUpdate, addParty, updateParty } from '@/services/party-service';
 import { Separator } from '@/components/ui/separator';
@@ -150,16 +151,14 @@ export function PurchaseOrderForm({ poToEdit }: PurchaseOrderFormProps) {
   const watchedItems = useWatch({ control: form.control, name: "items" });
   const watchedPoDate = useWatch({ control: form.control, name: "poDate" });
   
-  const quantityTotalsByUnit = useMemo(() => {
-    return (watchedItems || []).reduce((acc, item) => {
-        const quantity = parseFloat(item.quantity);
-        const unit = item.unit;
-        if (!isNaN(quantity) && unit) {
-            acc[unit] = (acc[unit] || 0) + quantity;
-        }
-        return acc;
-    }, {} as Record<string, number>);
-  }, [watchedItems]);
+  const quantityTotalsByUnit = useMemo(() => sumQuantitiesByUnit(watchedItems || []), [watchedItems]);
+
+  /** Units a material can be ordered in now: its own list, minus any unit
+   *  since removed in Settings. */
+  const unitsForMaterial = useCallback(
+    (materialId: string) => activeUnitsFor(rawMaterials.find(m => m.id === materialId)?.units, uoms),
+    [rawMaterials, uoms]
+  );
 
   useEffect(() => {
     setIsClient(true);
@@ -292,7 +291,7 @@ export function PurchaseOrderForm({ poToEdit }: PurchaseOrderFormProps) {
         gsm: material.gsm || '',
         bf: normalizeBF(material.bf) || '',
         quantity: watchedItems[index]?.quantity || '',
-        unit: (material.units && material.units[0]) || '',
+        unit: activeUnitsFor(material.units, uoms)[0] || '',
       });
     }
   };
@@ -313,6 +312,19 @@ export function PurchaseOrderForm({ poToEdit }: PurchaseOrderFormProps) {
   async function onSubmit(values: PurchaseOrderFormValues, finalize: boolean = false) {
     if (!user || isSubmitting) return;
 
+    // A line can carry a unit that has since been removed from the material
+    // or from Settings (an old order in "TON"). Make the user choose a current
+    // one rather than saving totals in a unit that no longer exists.
+    const matchUnit = (materialId: string, unit: string) =>
+      unitsForMaterial(materialId).find(u => u.toLowerCase() === String(unit || '').trim().toLowerCase());
+    const staleLine = values.items.findIndex(i => i.rawMaterialId && !matchUnit(i.rawMaterialId, i.unit));
+    if (staleLine >= 0) {
+      form.setError(`items.${staleLine}.unit`, { message: 'Choose a current unit' });
+      toast({ title: 'Check the units', description: `Line ${staleLine + 1} uses "${values.items[staleLine].unit || 'no unit'}", which is not a unit of that material any more.`, variant: 'destructive' });
+      return;
+    }
+    // Save every unit in its managed spelling, so totals never split "Ton"/"TON".
+    values = { ...values, items: values.items.map(i => (i.rawMaterialId ? { ...i, unit: matchUnit(i.rawMaterialId, i.unit) || i.unit } : i)) };
     setIsSubmitting(true);
     try {
       const isCurrentlyDraft = poToEdit ? poToEdit.isDraft : true;
@@ -523,9 +535,7 @@ export function PurchaseOrderForm({ poToEdit }: PurchaseOrderFormProps) {
     }
   };
 
-  const allUnits = useMemo(() => {
-    return uoms.map(u => u.abbreviation).sort();
-  }, [uoms]);
+  const allUnits = useMemo(() => managedUnits(uoms), [uoms]);
   
   const handleQuickAddUnitSelect = (unit: string) => {
     if (!quickAddForm.units.includes(unit)) {
@@ -851,27 +861,36 @@ export function PurchaseOrderForm({ poToEdit }: PurchaseOrderFormProps) {
                                                     </FormItem>
                                                 )}
                                             />
-                                            {selectedMaterial && Array.isArray(selectedMaterial.units) && selectedMaterial.units.length > 0 && (
+                                            {selectedMaterial && (
                                                 <FormField
                                                     control={form.control}
                                                     name={`items.${index}.unit`}
-                                                    render={({ field }) => (
-                                                        <FormItem className="w-[100px]">
-                                                            <Select onValueChange={field.onChange} value={field.value}>
+                                                    render={({ field }) => {
+                                                        const options = unitsForMaterial(selectedMaterial.id);
+                                                        const current = options.find(u => u.toLowerCase() === String(field.value || '').trim().toLowerCase());
+                                                        const isStale = !!field.value && !current;
+                                                        return (
+                                                        <FormItem className="w-[110px]">
+                                                            <Select onValueChange={field.onChange} value={current || field.value}>
                                                                 <FormControl>
-                                                                    <SelectTrigger className="h-9 text-[0.625rem] px-2">
+                                                                    <SelectTrigger className={cn("h-9 text-[0.625rem] px-2", isStale && "border-destructive text-destructive")}>
                                                                         <SelectValue placeholder="Unit" />
                                                                     </SelectTrigger>
                                                                 </FormControl>
                                                                 <SelectContent>
-                                                                    {selectedMaterial.units.map(u => (
+                                                                    {options.map(u => (
                                                                         <SelectItem key={u} value={u}>{u}</SelectItem>
                                                                     ))}
+                                                                    {isStale && (
+                                                                        <SelectItem value={field.value} disabled>{field.value} (removed)</SelectItem>
+                                                                    )}
                                                                 </SelectContent>
                                                             </Select>
+                                                            {isStale && <p className="text-[0.5625rem] text-destructive">Unit removed - choose another</p>}
                                                             <FormMessage />
                                                         </FormItem>
-                                                    )}
+                                                        );
+                                                    }}
                                                 />
                                             )}
                                         </div>

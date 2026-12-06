@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
@@ -152,12 +152,18 @@ export function ExpenseForm({ vehicles, parties, accounts, transactions, initial
     }, []);
 
     const watchedDate = form.watch('date');
+    // Suggested once per date (and again once the list first loads). It used
+    // to depend on the live expense list, so every expense anyone else saved
+    // rewrote the voucher number in the open form.
+    const suggestedForKey = useRef<string | null>(null);
     useEffect(() => {
-        if (!expenseToEdit && watchedDate) {
-            generateNextExpenseNumber(allExpenses, watchedDate.toISOString()).then(nextNo => {
-                form.setValue('voucherNo', nextNo);
-            });
-        }
+        if (expenseToEdit || !watchedDate) return;
+        const key = `${watchedDate.toISOString().slice(0, 10)}|${allExpenses.length > 0}`;
+        if (suggestedForKey.current === key) return;
+        suggestedForKey.current = key;
+        generateNextExpenseNumber(allExpenses, watchedDate.toISOString()).then(nextNo => {
+            form.setValue('voucherNo', nextNo);
+        });
     }, [allExpenses, watchedDate, form, expenseToEdit]);
 
     const watchedType = form.watch('expenseType');

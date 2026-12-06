@@ -664,6 +664,9 @@ function SavedChequesList({ onEdit }: { onEdit: (cheque: Cheque) => void }) {
             remarks: allRemarks,
             account: accounts.find(a => a.id === chequeToPrint.accountId),
             splits: chequeToPrint.splits.map(s => ({ ...s, chequeDate: new Date(s.chequeDate) })),
+            invoiceNumber: chequeToPrint.invoiceNumber,
+            invoiceDate: chequeToPrint.invoiceDate ? new Date(chequeToPrint.invoiceDate) : null,
+            invoiceAmount: Number(chequeToPrint.amount) || 0,
         }, companyProfile);
         toast({ title: 'Success', description: 'Voucher exported as PDF.' });
     } catch (error) {
@@ -1226,6 +1229,9 @@ function SavedChequesList({ onEdit }: { onEdit: (cheque: Cheque) => void }) {
                       remarks={allRemarks}
                       account={accounts.find((a) => a.id === chequeToPrint.accountId)}
                       splits={chequeToPrint.splits.map((s) => ({ ...s, chequeDate: new Date(s.chequeDate) }))}
+                      invoiceNumber={chequeToPrint.invoiceNumber}
+                      invoiceDate={chequeToPrint.invoiceDate ? new Date(chequeToPrint.invoiceDate) : null}
+                      invoiceAmount={Number(chequeToPrint.amount) || 0}
                     />
                   );
               })()}

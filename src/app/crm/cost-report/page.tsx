@@ -57,10 +57,10 @@ export default function CostReportHistoryPage() {
         const tType = report.transportCostType || 'Per Consignment';
         
         const itemsWithCost = report.items.map((item: any) => {
-            const calculated = calculateItemCost(item, kCosts, vCost, cCost, tCost, tType, false, aCCost);
+            const calculated = calculateItemCost(item, kCosts, vCost, cCost, tCost, tType, false, aCCost, report.otherPaperCosts || {}, report.fluteTakeUps || {});
             const accessories = (item.accessories || []).map((acc: any) => ({
                 ...acc,
-                calculated: calculateItemCost(acc, kCosts, vCost, cCost, tCost, tType, true, aCCost)
+                calculated: calculateItemCost(acc, kCosts, vCost, cCost, tCost, tType, true, aCCost, report.otherPaperCosts || {}, report.fluteTakeUps || {})
             }));
             return {
                 ...item,

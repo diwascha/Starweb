@@ -13,10 +13,11 @@ import { useToast } from '@/hooks/use-toast';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { CalendarIcon, Plus, Trash2, Loader2 } from 'lucide-react';
 import { DualCalendar } from '@/components/ui/dual-calendar';
-import { toNepaliDate } from '@/lib/utils';
+import { cn, toNepaliDate } from '@/lib/utils';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
+import { canonicalUnit, managedUnits } from '@/lib/units';
 
 const purchaseItemSchema = z.object({
   particular: z.string().min(1, "Particular is required."),
@@ -204,7 +205,13 @@ export function PurchaseForm({ accounts, parties, vehicles, uoms, onFormSubmit, 
                             <TableRow key={item.id}>
                                 <TableCell><FormField control={form.control} name={`items.${index}.particular`} render={({ field }) => (<Input {...field} placeholder="Maintenance item, Fuel, etc." className="h-9"/>)}/></TableCell>
                                 <TableCell><FormField control={form.control} name={`items.${index}.quantity`} render={({ field }) => (<Input type="number" {...field} onChange={e => field.onChange(parseFloat(e.target.value) || 0)} className="h-9"/>)}/></TableCell>
-                                <TableCell><FormField control={form.control} name={`items.${index}.uom`} render={({ field }) => (<Select onValueChange={field.onChange} value={field.value || ''}><FormControl><SelectTrigger className="h-9"><SelectValue placeholder="Unit"/></SelectTrigger></FormControl><SelectContent>{uoms.map(u => <SelectItem key={u.id} value={u.abbreviation}>{u.abbreviation}</SelectItem>)}</SelectContent></Select>)}/></TableCell>
+                                <TableCell><FormField control={form.control} name={`items.${index}.uom`} render={({ field }) => {
+                                    // An entry saved in a unit since removed in Settings still shows it,
+                                    // flagged, instead of a blank box that hides what was recorded.
+                                    const current = canonicalUnit(field.value || '', uoms);
+                                    const isStale = !!field.value && !current;
+                                    return (<Select onValueChange={field.onChange} value={current || field.value || ''}><FormControl><SelectTrigger className={cn("h-9", isStale && "border-destructive text-destructive")}><SelectValue placeholder="Unit"/></SelectTrigger></FormControl><SelectContent>{managedUnits(uoms).map(u => <SelectItem key={u} value={u}>{u}</SelectItem>)}{isStale && <SelectItem value={field.value!} disabled>{field.value} (removed)</SelectItem>}</SelectContent></Select>);
+                                }}/></TableCell>
                                 <TableCell><FormField control={form.control} name={`items.${index}.rate`} render={({ field }) => (<Input type="number" {...field} onChange={e => field.onChange(parseFloat(e.target.value) || 0)} className="h-9"/>)}/></TableCell>
                                 <TableCell className="text-right font-mono font-bold">{( (watchedItems[index]?.quantity || 0) * (watchedItems[index]?.rate || 0) ).toLocaleString('en-IN')}</TableCell>
                                 <TableCell><Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => remove(index)}><Trash2 className="h-4 w-4"/></Button></TableCell>

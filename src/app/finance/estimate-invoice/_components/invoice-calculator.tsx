@@ -115,12 +115,17 @@ export function InvoiceCalculator({ invoiceToEdit, onSaveSuccess }: InvoiceCalcu
         }
     }, [invoiceToEdit, parties, party]);
 
-    // 3. Auto-generate for NEW mode
+    // 3. Number preview for NEW invoices, suggested once per date. It used to
+    //    depend on the live invoice list, so every invoice anyone else saved
+    //    re-ran it and overwrote the number in the open form.
+    const suggestedForDate = React.useRef<string | null>(null);
     useEffect(() => {
-        if (!invoiceToEdit && allInvoices.length >= 0) {
-            generateNextEstimateInvoiceNumber(allInvoices, date.toISOString()).then(setInvoiceNumber);
-        }
-    }, [invoiceToEdit, allInvoices, date]);
+        if (invoiceToEdit) return;
+        const key = `${date.toISOString().slice(0, 10)}|${allInvoices.length > 0}`;
+        if (suggestedForDate.current === key) return;
+        suggestedForDate.current = key;
+        generateNextEstimateInvoiceNumber(allInvoices, date.toISOString()).then(setInvoiceNumber);
+    }, [invoiceToEdit, date, allInvoices]);
     
     const filteredParties = useMemo(() => {
         return parties
