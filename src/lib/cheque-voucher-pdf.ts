@@ -111,9 +111,6 @@ export const buildChequeVoucherPdf = async (
         field('Account number', v.account!.accountNumber || '-', M + colW * 2, colW - 6);
         y += 11;
     }
-    field('Voucher date (BS)', nepaliDate, M, colW - 6);
-    field('Voucher date (AD)', adDate, M + colW, colW - 6);
-    y += 11;
     field('Invoice number', v.invoiceNumber || '-', M, colW - 6);
     field('Invoice date', v.invoiceDate
         ? `${toNepaliDate(v.invoiceDate.toISOString())} BS · ${v.invoiceDate.toLocaleDateString('en-CA')}`

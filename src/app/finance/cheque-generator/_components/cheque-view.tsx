@@ -142,9 +142,6 @@ export function ChequeView({
             </MetaField>
           </>
         )}
-        <MetaField label="Voucher date (BS)">{nepaliDate}</MetaField>
-        <MetaField label="Voucher date (AD)">{adDate}</MetaField>
-
         <MetaField label="Invoice number">
           <span className="font-mono">{invoiceNumber || '—'}</span>
         </MetaField>
