@@ -280,10 +280,10 @@ export const applyLegacyFieldToLayers = (item: object | null | undefined, field:
     return layers.map(l => (normalizeBF(l.bf) === prev ? { ...l, bf: next } : l));
   }
   if (field === 'paperType') {
-    // The dashboard dropdown is for a single-paper board; a board with
-    // several papers is edited layer by layer in the Box Designer instead.
-    const prev = layers[0].paperType;
-    return layers.map(l => (l.paperType === prev ? { ...l, paperType: v } : l));
+    // Picking one paper in the dashboard means the whole board is that paper
+    // (that is how a Mixed board is turned back into a single-paper one);
+    // mixing papers is done layer by layer in the Box Designer.
+    return layers.map(l => ({ ...l, paperType: v }));
   }
   if (field === 'ply') {
     const count = plyToLayerCount(parseInt(v, 10) || 0);
