@@ -161,6 +161,14 @@ const fluteSummary = (o: any): string => {
     return flutes.map((l: any) => l.fluteProfile || DEFAULT_FLUTE_PROFILE).join('+');
 };
 
+/** The one profile all of a row's flutes share ("B+B" is just B). The
+ *  dropdown's options are single profiles, so passing it "B+B" left the
+ *  Flute cell blank on every double-wall row. */
+const singleFluteProfile = (o: any): string => {
+    const first = fluteSummary(o).split('+')[0];
+    return first && first !== '-' ? first : DEFAULT_FLUTE_PROFILE;
+};
+
 /** True when a row's flute layers don't all share one profile - that row
  *  can't be set from the single-value dropdown without flattening it. */
 const hasMixedFlutes = (o: any): boolean => {
@@ -179,6 +187,30 @@ const gsmSummary = (o: any): string => {
         : ['topGsm','bottomGsm'];
     return order.map(f => o?.[f] || 0).join('/');
 };
+
+const MIXED_CHOICE = '__mixed__';
+const PAPER_CHOICE_LABEL: Record<string, string> = { KRAFT: 'Kraft (K)', VIRGIN: 'Virgin (V)' };
+
+/**
+ * Paper type for the whole board. "Mixed (M)" is a board with more than one
+ * paper: choosing it opens the Box Designer, where each layer's paper is set,
+ * and a board that already mixes papers shows as Mixed (M).
+ */
+function PaperTypeSelect({ item, onChange, onMixed, className }: { item: any; onChange: (v: string) => void; onMixed: () => void; className?: string }) {
+    const mixed = hasMixedPapers(item);
+    return (
+        <Select
+            value={mixed ? MIXED_CHOICE : (item.paperType ?? 'KRAFT')}
+            onValueChange={v => (v === MIXED_CHOICE ? onMixed() : onChange(v))}
+        >
+            <SelectTrigger className={className} title={mixed ? 'Mixed papers - set per layer in the Box Designer' : undefined}><SelectValue /></SelectTrigger>
+            <SelectContent>
+                {PAPER_MATERIALS.map(m => <SelectItem key={m.value} value={m.value}>{PAPER_CHOICE_LABEL[m.value] || m.label}</SelectItem>)}
+                <SelectItem value={MIXED_CHOICE}>Mixed (M)</SelectItem>
+            </SelectContent>
+        </Select>
+    );
+}
 
 const CostingTableRow = React.memo(({
     item,
@@ -211,13 +243,13 @@ const CostingTableRow = React.memo(({
     return (
         <React.Fragment>
             <TableRow className={cn("h-14 hover:bg-muted/30 border-b", isIncomplete && "bg-amber-50/40")} title={isIncomplete ? "Missing Length/Width - this row will cost Rs. 0 until filled in" : undefined}>
-                <TableCell className="px-2 border-r">
+                <TableCell className="px-2 border-r sticky left-0 z-10 bg-card">
                     <Checkbox
                         checked={selectedForPrint.has(item.id)}
                         onCheckedChange={v => onTogglePrint(item.id, !!v)}
                     />
                 </TableCell>
-                <TableCell className="border-r pr-2">
+                <TableCell className="border-r pr-2 sticky left-10 z-10 bg-card">
                     <div className="flex gap-1.5 items-center">
                         {isIncomplete && <AlertTriangle className="h-3.5 w-3.5 text-amber-500 shrink-0" />}
                         <DropdownMenu>
@@ -307,7 +339,7 @@ const CostingTableRow = React.memo(({
                             {fluteSummary(item)}
                         </button>
                     ) : (
-                        <Select value={fluteSummary(item) === '-' ? DEFAULT_FLUTE_PROFILE : fluteSummary(item)} onValueChange={v => onFluteChange(index, v)}>
+                        <Select value={singleFluteProfile(item)} onValueChange={v => onFluteChange(index, v)}>
                             <SelectTrigger className="h-8 px-2 text-[0.625rem]"><SelectValue/></SelectTrigger>
                             <SelectContent>
                                 {Object.entries(FLUTE_PROFILES).map(([k, p]) => (
@@ -318,25 +350,7 @@ const CostingTableRow = React.memo(({
                     )}
                 </TableCell>
                 <TableCell className="border-r px-2">
-                    {hasMixedPapers(item) ? (
-                        // Several papers in one board: one dropdown can't say which
-                        // layer is which, so each layer is set in the Box Designer.
-                        <button
-                            type="button"
-                            onClick={() => onOpenDesigner(index)}
-                            title="Mixed papers - open the Box Designer to set each layer's paper"
-                            className="h-8 w-full text-[0.625rem] font-bold rounded border bg-card hover:bg-muted/40"
-                        >
-                            Mixed · per layer
-                        </button>
-                    ) : (
-                    <Select value={item.paperType ?? 'KRAFT'} onValueChange={v => onItemChange(index, 'paperType', v)}>
-                        <SelectTrigger className="h-8 px-2 text-[0.625rem]"><SelectValue/></SelectTrigger>
-                        <SelectContent>
-                            {PAPER_MATERIALS.map(m => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
-                        </SelectContent>
-                    </Select>
-                    )}
+                    <PaperTypeSelect item={item} onChange={v => onItemChange(index, 'paperType', v)} onMixed={() => onOpenDesigner(index)} className="h-8 px-2 text-[0.625rem]" />
                 </TableCell>
                 <TableCell className="border-r px-2">
                     <Select value={normalizeBF(item.paperBf)} onValueChange={v => onItemChange(index, 'paperBf', v)}>
@@ -387,8 +401,8 @@ const CostingTableRow = React.memo(({
                 </TableCell>
                 <TableCell className="text-center font-bold border-r bg-primary/5">Rs. {formatAmount2((calc.transportCost || 0))}</TableCell>
                 </>)}
-                <TableCell className="text-right font-bold pr-6 bg-primary/10">Rs. {formatAmount2(totalRowCost)}</TableCell>
-                <TableCell className="px-2">
+                <TableCell className="text-right font-bold pr-3 sticky right-20 z-10 bg-card border-l">Rs. {formatAmount2(totalRowCost)}</TableCell>
+                <TableCell className="px-2 sticky right-0 z-10 bg-card">
                     <div className="flex items-center gap-0.5">
                         <Button variant="ghost" size="icon" className="h-8 w-8 text-primary" title="Box Designer - layer construction, materials and load capacity" onClick={() => onOpenDesigner(index)}><Boxes className="h-4 w-4" /></Button>
                         <Button variant="ghost" size="icon" className="h-8 w-8" title="Duplicate row" onClick={() => onDuplicateItem(index)}><Copy className="h-3.5 w-3.5" /></Button>
@@ -400,8 +414,8 @@ const CostingTableRow = React.memo(({
                 const accCalc = acc.calculated || { paperCost: 0, transportCost: 0, totalGsm: 0, paperWeight: 0 };
                 return (
                     <TableRow key={acc.id} className="h-12 bg-muted/10 border-b border-dashed">
-                        <TableCell></TableCell>
-                        <TableCell className="border-r pr-2 pl-6">
+                        <TableCell className="sticky left-0 z-10 bg-card"></TableCell>
+                        <TableCell className="border-r pr-2 pl-6 sticky left-10 z-10 bg-card">
                             <Input value={acc.name} onChange={e => onItemChange(index, 'acc_name', { aIdx, v: e.target.value })} className="h-8 text-[0.625rem] w-full bg-card font-semibold" placeholder="Accessory name..." />
                         </TableCell>
                         {collapsedGroups.spec ? (
@@ -482,8 +496,8 @@ const CostingTableRow = React.memo(({
                         </TableCell>
                         <TableCell className="text-center border-r"></TableCell>
                         </>)}
-                        <TableCell className="text-right pr-6"></TableCell>
-                        <TableCell className="px-2">
+                        <TableCell className="text-right pr-3 sticky right-20 z-10 bg-card border-l"></TableCell>
+                        <TableCell className="px-2 sticky right-0 z-10 bg-card">
                             <Button variant="ghost" size="icon" className="h-7 w-7 text-destructive/70" onClick={() => onItemChange(index, 'acc_remove', aIdx)}><X className="h-3.5 w-3.5" /></Button>
                         </TableCell>
                     </TableRow>
@@ -617,7 +631,7 @@ const CostingItemCard = React.memo(({
                                 {fluteSummary(item)}
                             </button>
                         ) : (
-                            <Select value={fluteSummary(item) === '-' ? DEFAULT_FLUTE_PROFILE : fluteSummary(item)} onValueChange={v => onFluteChange(index, v)}>
+                            <Select value={singleFluteProfile(item)} onValueChange={v => onFluteChange(index, v)}>
                                 <SelectTrigger className="h-9 text-xs"><SelectValue/></SelectTrigger>
                                 <SelectContent>
                                     {Object.entries(FLUTE_PROFILES).map(([k, pr]) => (
@@ -629,23 +643,7 @@ const CostingItemCard = React.memo(({
                     </div>
                     <div>
                         <Label className="text-[0.5625rem]">Paper Type</Label>
-                        {hasMixedPapers(item) ? (
-                            <button
-                                type="button"
-                                onClick={() => onOpenDesigner(index)}
-                                title="Mixed papers - open the Box Designer to set each layer's paper"
-                                className="h-9 w-full text-xs font-bold rounded border bg-card hover:bg-muted/40"
-                            >
-                                Mixed · per layer
-                            </button>
-                        ) : (
-                        <Select value={item.paperType ?? 'KRAFT'} onValueChange={v => onItemChange(index, 'paperType', v)}>
-                            <SelectTrigger className="h-9 text-xs"><SelectValue/></SelectTrigger>
-                            <SelectContent>
-                                {PAPER_MATERIALS.map(m => <SelectItem key={m.value} value={m.value}>{m.label}</SelectItem>)}
-                            </SelectContent>
-                        </Select>
-                        )}
+                        <PaperTypeSelect item={item} onChange={v => onItemChange(index, 'paperType', v)} onMixed={() => onOpenDesigner(index)} className="h-9 text-xs" />
                     </div>
                 </div>
 
@@ -1409,10 +1407,10 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
   // The table's min-width has to shrink with the groups, or collapsing one
   // just leaves white space instead of removing the horizontal scroll.
   const tableMinWidth = useMemo(() => {
-    const ALWAYS = 10 + 280 + 140 + 80;             // checkbox, product, total, actions
-    const spec = collapsedGroups.spec ? 170 : 980;  // L/B/H + pcs/ply/flute/type/bf/waste
-    const gsm = collapsedGroups.gsm ? 150 : maxPly * 100;
-    const calc = collapsedGroups.calc ? 150 : 430;  // T.GSM, weight, gross, transport
+    const ALWAYS = 40 + 200 + 110 + 80;             // checkbox, product, total, actions
+    const spec = collapsedGroups.spec ? 170 : 600;  // L/B/H + pcs/ply/flute/type/bf/waste
+    const gsm = collapsedGroups.gsm ? 150 : maxPly * 56;
+    const calc = collapsedGroups.calc ? 150 : 294;  // T.GSM, weight, gross, transport
     return ALWAYS + spec + gsm + calc;
   }, [collapsedGroups, maxPly]);
 
@@ -1755,11 +1753,11 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
                 {/* Desktop: Excel-style row-per-item table */}
                 <ScrollArea className="w-full hidden md:block">
                     <div className="p-4">
-                        <Table className="text-[0.6875rem] border border-collapse" style={{ minWidth: `${tableMinWidth}px` }}>
+                        <Table className="text-[0.6875rem] border border-collapse [&_input[type=number]]:[appearance:textfield] [&_input[type=number]::-webkit-inner-spin-button]:appearance-none [&_input[type=number]::-webkit-outer-spin-button]:appearance-none" style={{ minWidth: `${tableMinWidth}px` }}>
                             <TableHeader className="bg-muted/80">
                                 <TableRow>
-                                    <th rowSpan={2} className="w-10 px-2"></th>
-                                    <th rowSpan={2} className="min-w-[280px] font-bold text-foreground border-r">Item Name / Product</th>
+                                    <th rowSpan={2} className="w-10 px-2 sticky left-0 z-20 bg-muted"></th>
+                                    <th rowSpan={2} className="min-w-[200px] font-bold text-foreground border-r sticky left-10 z-20 bg-muted">Item Name / Product</th>
 
                                     {/* Specification: size through waste %. Collapsing it swaps
                                         eight input columns for one read-only summary cell. */}
@@ -1789,37 +1787,37 @@ export function CostReportCalculator({ reportToEdit, initialPartyId, onSaveSucce
                                         <GroupToggle label="Costing" collapsed={collapsedGroups.calc} onToggle={() => toggleGroup('calc')} />
                                     </th>
 
-                                    <th rowSpan={2} className="text-right min-w-[140px] pr-6 bg-primary/10 font-bold">Total NPR</th>
-                                    <th rowSpan={2} className="w-20"></th>
+                                    <th rowSpan={2} className="text-right min-w-[110px] pr-3 font-bold sticky right-20 z-20 bg-muted border-l">Total NPR</th>
+                                    <th rowSpan={2} className="w-20 min-w-[80px] sticky right-0 z-20 bg-muted"></th>
                                 </TableRow>
                                 <TableRow>
                                     {!collapsedGroups.spec && <>
-                                        <th className="text-center border-l min-w-[110px] bg-blue-50/30">L</th>
-                                        <th className="text-center min-w-[110px] bg-blue-50/30">B</th>
-                                        <th className="text-center min-w-[110px] bg-blue-50/30">H</th>
-                                        <th className="text-center min-w-[80px] bg-blue-50/30" title="Number of pieces">Pcs</th>
-                                        <th className="text-center min-w-[80px] bg-blue-50/30" title="Number of paper layers in the board (3/5/7/9-ply corrugated)">Ply</th>
-                                        <th className="text-center min-w-[110px] bg-blue-50/30" title="Flute profile. Sets the take-up factor applied to every fluted layer - a double wall shows both, e.g. B+C. Take-up factors are editable under Global Rates.">Flute</th>
-                                        <th className="text-center min-w-[150px] bg-blue-50/30" title="Paper type: Kraft, Virgin, or Mixed">Type (K/V/M)</th>
-                                        <th className="text-center min-w-[130px] bg-blue-50/30" title="Burst Factor rating of the kraft paper - looked up against the Global Rates on the left">Paper BF</th>
-                                        <th className="text-center border-r min-w-[100px] bg-blue-50/30" title="Extra paper weight added on top to account for production wastage">Waste %</th>
+                                        <th className="text-center border-l min-w-[60px] bg-blue-50/30">L</th>
+                                        <th className="text-center min-w-[60px] bg-blue-50/30">B</th>
+                                        <th className="text-center min-w-[60px] bg-blue-50/30">H</th>
+                                        <th className="text-center min-w-[48px] bg-blue-50/30" title="Number of pieces">Pcs</th>
+                                        <th className="text-center min-w-[58px] bg-blue-50/30" title="Number of paper layers in the board (3/5/7/9-ply corrugated)">Ply</th>
+                                        <th className="text-center min-w-[80px] bg-blue-50/30" title="Flute profile. Sets the take-up factor applied to every fluted layer - a double wall shows both, e.g. B+C. Take-up factors are editable under Global Rates.">Flute</th>
+                                        <th className="text-center min-w-[100px] bg-blue-50/30" title="Paper type: Kraft, Virgin, or Mixed (set per layer in the Box Designer)">Type (K/V/M)</th>
+                                        <th className="text-center min-w-[78px] bg-blue-50/30" title="Burst Factor rating of the kraft paper - looked up against the Global Rates on the left">Paper BF</th>
+                                        <th className="text-center border-r min-w-[56px] bg-blue-50/30" title="Extra paper weight added on top to account for production wastage">Waste %</th>
                                     </>}
                                     {!collapsedGroups.gsm && <>
-                                        <th className="text-center border-l min-w-[100px] bg-orange-50/30" title="Outer liner GSM">Top</th>
-                                        <th className="text-center min-w-[100px] bg-orange-50/30" title="1st flute (corrugated medium) GSM">F1</th>
-                                        {maxPly >= 5 && <th className="text-center min-w-[100px] bg-orange-50/30" title="1st middle liner GSM (5-ply and up)">Mid1</th>}
-                                        {maxPly >= 5 && <th className="text-center min-w-[100px] bg-orange-50/30" title="2nd flute GSM (5-ply and up)">F2</th>}
-                                        {maxPly >= 7 && <th className="text-center min-w-[100px] bg-orange-50/30" title="2nd middle liner GSM (7-ply and up)">Mid2</th>}
-                                        {maxPly >= 7 && <th className="text-center min-w-[100px] bg-orange-50/30" title="3rd flute GSM (7-ply and up)">F3</th>}
-                                        {maxPly >= 9 && <th className="text-center min-w-[100px] bg-orange-50/30" title="3rd middle liner GSM (9-ply)">Mid3</th>}
-                                        {maxPly >= 9 && <th className="text-center min-w-[100px] bg-orange-50/30" title="4th flute GSM (9-ply)">F4</th>}
-                                        <th className="text-center border-r min-w-[100px] bg-orange-50/30" title="Inner liner GSM">Bot</th>
+                                        <th className="text-center border-l min-w-[56px] bg-orange-50/30" title="Outer liner GSM">Top</th>
+                                        <th className="text-center min-w-[56px] bg-orange-50/30" title="1st flute (corrugated medium) GSM">F1</th>
+                                        {maxPly >= 5 && <th className="text-center min-w-[56px] bg-orange-50/30" title="1st middle liner GSM (5-ply and up)">Mid1</th>}
+                                        {maxPly >= 5 && <th className="text-center min-w-[56px] bg-orange-50/30" title="2nd flute GSM (5-ply and up)">F2</th>}
+                                        {maxPly >= 7 && <th className="text-center min-w-[56px] bg-orange-50/30" title="2nd middle liner GSM (7-ply and up)">Mid2</th>}
+                                        {maxPly >= 7 && <th className="text-center min-w-[56px] bg-orange-50/30" title="3rd flute GSM (7-ply and up)">F3</th>}
+                                        {maxPly >= 9 && <th className="text-center min-w-[56px] bg-orange-50/30" title="3rd middle liner GSM (9-ply)">Mid3</th>}
+                                        {maxPly >= 9 && <th className="text-center min-w-[56px] bg-orange-50/30" title="4th flute GSM (9-ply)">F4</th>}
+                                        <th className="text-center border-r min-w-[56px] bg-orange-50/30" title="Inner liner GSM">Bot</th>
                                     </>}
                                     {!collapsedGroups.calc && <>
-                                        <th className="text-center border-l min-w-[90px] bg-muted/20" title="Total GSM: outer/inner liners plus flutes (weighted 1.35x for corrugation) - drives the paper weight below">T.GSM</th>
-                                        <th className="text-center min-w-[100px] bg-muted/20" title="Total paper weight for all pieces in this row, including wastage">Weight (g)</th>
-                                        <th className="text-center min-w-[120px] bg-primary/5 font-bold">Gross</th>
-                                        <th className="text-center border-r min-w-[120px] bg-primary/5 font-bold">Transport</th>
+                                        <th className="text-center border-l min-w-[60px] bg-muted/20" title="Total GSM: outer/inner liners plus flutes (weighted 1.35x for corrugation) - drives the paper weight below">T.GSM</th>
+                                        <th className="text-center min-w-[70px] bg-muted/20" title="Total paper weight for all pieces in this row, including wastage">Weight (g)</th>
+                                        <th className="text-center min-w-[84px] bg-primary/5 font-bold">Gross</th>
+                                        <th className="text-center border-r min-w-[80px] bg-primary/5 font-bold">Transport</th>
                                     </>}
                                 </TableRow>
                             </TableHeader>
