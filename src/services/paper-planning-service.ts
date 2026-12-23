@@ -32,6 +32,11 @@ const toPlan = (data: Raw | undefined): PaperPlan => ({
             boxStock: Number(r.boxStock) || 0,
             reelInch: typeof r.reelInch === 'number' && r.reelInch > 0 ? r.reelInch : null,
             weightKg: typeof r.weightKg === 'number' && r.weightKg > 0 ? r.weightKg : null,
+            deckleMm: typeof r.deckleMm === 'number' && r.deckleMm > 0 ? r.deckleMm : null,
+            paperPicks: r.paperPicks && typeof r.paperPicks === 'object'
+                ? Object.fromEntries(Object.entries(r.paperPicks as Raw).filter(([, v]) => typeof v === 'string')) as Record<string, string>
+                : undefined,
+            split1Pct: typeof r.split1Pct === 'number' ? r.split1Pct : null,
         }))
         : [],
     paperStock: data?.paperStock && typeof data.paperStock === 'object' ? data.paperStock as Record<string, number> : {},
@@ -85,6 +90,8 @@ export const savePlanMonth = (m: PlanMonth, plan: PaperPlan, snapshot: PlanSnaps
             ...r,
             reelInch: r.reelInch && r.reelInch > 0 ? r.reelInch : null,
             weightKg: r.weightKg && r.weightKg > 0 ? r.weightKg : null,
+            deckleMm: r.deckleMm && r.deckleMm > 0 ? r.deckleMm : null,
+            split1Pct: r.split1Pct ?? null,
         })),
         paperStock,
         snapshot,

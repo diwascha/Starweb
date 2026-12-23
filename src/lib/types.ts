@@ -35,6 +35,13 @@ export interface ProductSpecification {
   wastagePercent?: string;
 }
 
+export interface ProductPlanningDefaults {
+  deckleMm?: number | null;
+  weightKg?: number | null;
+  paperPicks?: Record<string, string>;
+  split1Pct?: number | null;
+}
+
 export interface ProductAccessory {
   id: string; // Unique within the product
   name: string;
@@ -83,6 +90,9 @@ export interface Product {
    *  checked automatically. A sibling of `specification` so it never prints
    *  as a spec row. */
   qcTolerances?: Partial<Record<string, number | null>>;
+  /** Paper Planning values saved for reuse: deckle, weight and papers typed
+   *  once in the planning sheet apply to every later month. */
+  planning?: ProductPlanningDefaults;
   createdBy: string;
   createdAt: string; // ISO string
   lastModifiedBy?: string | null;

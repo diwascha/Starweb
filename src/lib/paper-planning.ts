@@ -24,7 +24,7 @@
  * product needs.
  */
 
-import type { Product, PurchaseOrder, RawMaterial } from './types';
+import type { Product, ProductPlanningDefaults, PurchaseOrder, RawMaterial } from './types';
 import { calculateLayers, deriveLayers, resolveGeometry } from './box-engine';
 import type { RateContext } from './box-engine';
 import { normalizeBF } from './utils';
@@ -41,6 +41,16 @@ export interface PlanRowInput {
     /** Gross kg per box typed by the user; null/undefined = from the Box
      *  Designer data. The papers keep their calculated proportions. */
     weightKg?: number | null;
+    /** Deckle in mm typed by the user; null/undefined = from the box size.
+     *  Decides the automatic reel width. */
+    deckleMm?: number | null;
+    /** Paper raw material chosen per paper of the box. Keys are the Box
+     *  Designer paper (`slotKey`), or 'p1' / 'p2' for a box without Box
+     *  Designer data. The material decides type, GSM, BF and reel width. */
+    paperPicks?: Record<string, string>;
+    /** Share of paper 1 in %, when a box without Box Designer data uses two
+     *  papers. Default 50. */
+    split1Pct?: number | null;
 }
 
 /** The saved working sheet. */
@@ -66,6 +76,17 @@ export interface PaperNeed {
     kgPerBox: number;
     /** Box or accessory name, for the "used in" trail. */
     part: string;
+    /** Layer roles using this paper, e.g. "Outer liner", "Flute". */
+    roles: string[];
+}
+
+/** One paper of the box itself that the user can choose a raw material for. */
+export interface PaperSlot {
+    slot: string;
+    paperType: string;
+    bf: string;
+    gsm: number;
+    roles: string[];
 }
 
 export interface ProductPaper {
@@ -77,6 +98,10 @@ export interface ProductPaper {
     reelInch: number;
     wastagePercent: number;
     needs: PaperNeed[];
+    /** The papers of the box itself (not accessories), for paper choice. */
+    slots: PaperSlot[];
+    /** True when the Box Designer data gives a weight (size and GSM present). */
+    hasDesign: boolean;
     warnings: string[];
 }
 
@@ -104,7 +129,17 @@ export const paperKey = (paperType: string, bf: string, gsm: number, reelInch: n
 
 const MATERIAL_NAMES: Record<string, string> = { KRAFT: 'Kraft', VIRGIN: 'Virgin' };
 
+/** Paper type of a line whose paper was not chosen (box without Box Designer
+ *  data and no raw material picked). Kept visible, never dropped. */
+export const UNSPECIFIED = 'UNSPECIFIED';
+
+/** Paper pick value meaning "second paper removed" (beats a saved pick). */
+export const REMOVED = '-';
+
+export const slotKey = (paperType: string, bf: string, gsm: number) => `${paperType}|${bf}|${gsm}`;
+
 export const paperLabel = (n: { paperType: string; bf: string; gsm: number }): string => {
+    if (n.paperType === UNSPECIFIED) return 'Paper not chosen';
     const name = MATERIAL_NAMES[n.paperType] || n.paperType || 'Paper';
     return [name, n.bf, `${n.gsm} gsm`].filter(Boolean).join(' · ');
 };
@@ -142,10 +177,11 @@ export const productToCostItem = (product: Product): Record<string, unknown> => 
 };
 
 /** Papers of one costing item (box or accessory), gross kg for `pcs` pieces. */
-const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: number | null) => {
+const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: number | null, deckleOverride: number | null = null) => {
     const geometry = resolveGeometry(item);
     const wastage = num(item.wastagePercent);
-    const autoReel = reelInchFor(geometry.sheetSizeL);
+    const deckle = deckleOverride && deckleOverride > 0 ? deckleOverride : geometry.sheetSizeL;
+    const autoReel = reelInchFor(deckle);
     const reel = reelOverride && reelOverride > 0 ? reelOverride : autoReel;
     const needs: PaperNeed[] = [];
     if (geometry.sheetArea > 0) {
@@ -156,20 +192,25 @@ const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: nu
             const kg = l.weightGross / 1000;
             const key = paperKey(paperType, bf, l.gsm, reel);
             const same = needs.find(n => n.key === key);
-            if (same) same.kgPerBox += kg;
-            else needs.push({ key, paperType, bf, gsm: l.gsm, reelInch: reel, kgPerBox: kg, part });
+            if (same) {
+                same.kgPerBox += kg;
+                if (!same.roles.includes(l.roleLabel)) same.roles.push(l.roleLabel);
+            } else needs.push({ key, paperType, bf, gsm: l.gsm, reelInch: reel, kgPerBox: kg, part, roles: [l.roleLabel] });
         });
     }
-    return { geometry, wastage, autoReel, reel, needs };
+    return { geometry, wastage, deckle, autoReel, reel, needs };
 };
 
 /** Everything one product box needs, accessories (pieces per box) included. */
-export const analyzeProductPaper = (product: Product, reelOverride?: number | null): ProductPaper => {
+export const analyzeProductPaper = (product: Product, reelOverride?: number | null, deckleOverride?: number | null): ProductPaper => {
     const warnings: string[] = [];
-    const main = itemNeeds(productToCostItem(product), product.name, reelOverride ?? null);
-    if (main.geometry.sheetArea <= 0) warnings.push('No box size (L x B x H) on this product.');
-    else if (main.needs.length === 0) warnings.push('No paper GSM on this product.');
+    const main = itemNeeds(productToCostItem(product), product.name, reelOverride ?? null, deckleOverride ?? null);
+    if (main.geometry.sheetArea <= 0) warnings.push('Box size (L x B x H) missing in Box Designer.');
+    else if (main.needs.length === 0) warnings.push('Paper GSM missing in Box Designer.');
 
+    const slots: PaperSlot[] = main.needs.map(n => ({
+        slot: slotKey(n.paperType, n.bf, n.gsm), paperType: n.paperType, bf: n.bf, gsm: n.gsm, roles: n.roles,
+    }));
     const needs = [...main.needs];
     (product.accessories || []).forEach(acc => {
         const a = itemNeeds(acc as unknown as Record<string, unknown>, acc.name || 'Accessory', null);
@@ -178,28 +219,94 @@ export const analyzeProductPaper = (product: Product, reelOverride?: number | nu
             return;
         }
         a.needs.forEach(n => {
-            const same = needs.find(x => x.key === n.key);
+            const same = needs.find(x => x.key === n.key && x.part === n.part);
             if (same) same.kgPerBox += n.kgPerBox;
             else needs.push(n);
         });
     });
 
+    const boxKg = needs.reduce((s, n) => s + n.kgPerBox, 0);
     return {
-        boxKg: needs.reduce((s, n) => s + n.kgPerBox, 0),
-        deckleMm: main.geometry.sheetSizeL,
+        boxKg,
+        deckleMm: main.deckle,
         sheetLengthMm: main.geometry.sheetSizeB,
         autoReelInch: main.autoReel,
         reelInch: main.reel,
         wastagePercent: main.wastage,
         needs,
+        slots,
+        hasDesign: boxKg > 0,
         warnings,
     };
+};
+
+export interface EffectiveInput {
+    deckleMm: number | null;
+    weightKg: number | null;
+    paperPicks: Record<string, string>;
+    split1Pct: number | null;
+    /** Which values came from the product's saved defaults. */
+    fromSaved: { deckle: boolean; weight: boolean; picks: string[]; split: boolean };
+}
+
+/**
+ * A row's own value wins; a blank one takes the value saved on the product
+ * the last time it was planned. A paper pick of '' means "Auto" chosen on
+ * purpose, which also beats a saved pick.
+ */
+export const effectiveInput = (input: PlanRowInput, product?: Product): EffectiveInput => {
+    const d: ProductPlanningDefaults = product?.planning || {};
+    const own = input.paperPicks || {};
+    const savedPicks = d.paperPicks || {};
+    const paperPicks: Record<string, string> = {};
+    const fromSavedPicks: string[] = [];
+    new Set([...Object.keys(savedPicks), ...Object.keys(own)]).forEach(k => {
+        if (k in own) { if (own[k] && own[k] !== REMOVED) paperPicks[k] = own[k]; }
+        else if (savedPicks[k]) { paperPicks[k] = savedPicks[k]; fromSavedPicks.push(k); }
+    });
+    const pos = (v: unknown) => (num(v) > 0 ? num(v) : null);
+    const deckle = pos(input.deckleMm) ?? pos(d.deckleMm);
+    const weight = pos(input.weightKg) ?? pos(d.weightKg);
+    const split = input.split1Pct ?? d.split1Pct ?? null;
+    return {
+        deckleMm: deckle, weightKg: weight, paperPicks, split1Pct: split,
+        fromSaved: {
+            deckle: !pos(input.deckleMm) && !!pos(d.deckleMm),
+            weight: !pos(input.weightKg) && !!pos(d.weightKg),
+            picks: fromSavedPicks,
+            split: input.split1Pct == null && d.split1Pct != null,
+        },
+    };
+};
+
+/**
+ * What to save on the product after a month is saved: the values typed in
+ * this row, merged over what was saved before. Null when nothing changes.
+ */
+export const defaultsToSave = (input: PlanRowInput, product: Product): ProductPlanningDefaults | null => {
+    const before: ProductPlanningDefaults = product.planning || {};
+    const next: ProductPlanningDefaults = { ...before };
+    if (num(input.deckleMm) > 0) next.deckleMm = num(input.deckleMm);
+    if (num(input.weightKg) > 0) next.weightKg = num(input.weightKg);
+    if (input.split1Pct != null) next.split1Pct = input.split1Pct;
+    if (input.paperPicks && Object.keys(input.paperPicks).length) {
+        const picks = { ...(before.paperPicks || {}) };
+        Object.entries(input.paperPicks).forEach(([k, v]) => { if (v && v !== REMOVED) picks[k] = v; else delete picks[k]; });
+        next.paperPicks = picks;
+    }
+    const norm = (x: ProductPlanningDefaults) => JSON.stringify({
+        deckleMm: x.deckleMm ?? null, weightKg: x.weightKg ?? null, split1Pct: x.split1Pct ?? null,
+        paperPicks: Object.fromEntries(Object.entries(x.paperPicks || {}).sort()),
+    });
+    return norm(next) === norm(before) ? null : next;
 };
 
 export interface PlanRowResult {
     input: PlanRowInput;
     product?: Product;
     paper?: ProductPaper;
+    /** Row values after the product's saved defaults are applied. */
+    eff?: EffectiveInput;
     /** kg per box used: the typed weight, else the calculated one. */
     boxKg?: number;
     weightTyped?: boolean;
@@ -237,9 +344,33 @@ export const computePlan = (
     plan: PaperPlan,
     products: Product[],
     onOrderKg: Record<string, number> = {},
+    materials: RawMaterial[] = [],
 ): PlanResult => {
     const byId = new Map(products.map(p => [p.id, p]));
+    const materialById = new Map(materials.map(m => [m.id, m]));
     const lines = new Map<string, PaperLine>();
+
+    const addNeed = (n: Omit<PaperNeed, 'key' | 'roles'>, kgTotal: number, usedName: string, counts: boolean) => {
+        const key = paperKey(n.paperType, n.bf, n.gsm, n.reelInch);
+        let line = lines.get(key);
+        if (!line) {
+            line = {
+                key, paperType: n.paperType, bf: n.bf, gsm: n.gsm, reelInch: n.reelInch,
+                requiredKg: 0, stockKg: 0, onOrderKg: 0, needKg: 0, usedIn: [],
+            };
+            lines.set(key, line);
+        }
+        line.requiredKg += kgTotal;
+        if (counts && !line.usedIn.includes(usedName)) line.usedIn.push(usedName);
+    };
+
+    /** The paper spec of a chosen raw material, or null if it isn't a usable paper. */
+    const pickSpec = (id?: string) => {
+        const m = id ? materialById.get(id) : undefined;
+        if (!m || !rawMaterialPaperKey(m)) return null;
+        const paperType = RAW_TYPE_TO_PAPER[(m.type || '').trim().toLowerCase()];
+        return { paperType, bf: bfFor(paperType, m.bf), gsm: num(m.gsm), reelInch: num(m.size) };
+    };
 
     const rows: PlanRowResult[] = plan.rows.map(input => {
         const product = byId.get(input.productId);
@@ -251,29 +382,54 @@ export const computePlan = (
         const surplusBoxes = Math.max(0, stock - totalQty);
         if (!product) return { input, totalQty, netBoxes, surplusBoxes, netKg: 0 };
 
-        const paper = analyzeProductPaper(product, input.reelInch);
-        const typed = num(input.weightKg);
+        const eff = effectiveInput(input, product);
+        const paper = analyzeProductPaper(product, input.reelInch, eff.deckleMm);
+        const picks = eff.paperPicks;
+        const typed = num(eff.weightKg);
         const boxKg = typed > 0 ? typed : paper.boxKg;
-        // A typed weight scales every paper by the same factor, so the split
-        // between liners and flute stays as the Box Designer has it.
-        const scale = typed > 0 && paper.boxKg > 0 ? typed / paper.boxKg : 1;
-        if (typed > 0 && paper.boxKg <= 0) {
-            paper.warnings.push('Typed weight has no paper split (no Box Designer data), so it is left out of the paper table.');
+        const counts = netBoxes > 0;
+
+        if (paper.hasDesign) {
+            // A typed weight scales every paper by the same factor, so the
+            // split between liners and flute stays as the Box Designer has it.
+            const scale = typed > 0 ? typed / paper.boxKg : 1;
+            paper.needs.forEach(n => {
+                const isBox = n.part === product.name;
+                const usedName = isBox ? product.name : `${product.name} (${n.part})`;
+                const spec = isBox ? pickSpec(picks[slotKey(n.paperType, n.bf, n.gsm)]) : null;
+                if (spec) {
+                    // A different GSM than designed changes the weight in proportion.
+                    const kgPerBox = n.kgPerBox * scale * (n.gsm > 0 ? spec.gsm / n.gsm : 1);
+                    addNeed({ ...spec, kgPerBox, part: n.part }, netBoxes * kgPerBox, usedName, counts);
+                } else {
+                    addNeed(n, netBoxes * n.kgPerBox * scale, usedName, counts);
+                }
+            });
+        } else if (typed > 0) {
+            // No usable Box Designer data: the typed weight is split over the
+            // chosen paper(s). An unchosen paper still shows, as "Paper not
+            // chosen", rather than vanishing from the totals.
+            const two = !!picks.p2;
+            const share1 = two ? Math.min(100, Math.max(0, eff.split1Pct ?? 50)) / 100 : 1;
+            const fallbackReel = num(input.reelInch) || paper.autoReelInch;
+            (two ? [['p1', share1], ['p2', 1 - share1]] as const : [['p1', 1]] as const).forEach(([slot, share]) => {
+                const spec = pickSpec(picks[slot]) || { paperType: UNSPECIFIED, bf: '', gsm: 0, reelInch: fallbackReel };
+                if (spec.paperType === UNSPECIFIED) {
+                    const warn = 'Paper not chosen: pick it from the paper list so it can be ordered.';
+                    if (!paper.warnings.includes(warn)) paper.warnings.push(warn);
+                }
+                if (spec.reelInch <= 0) {
+                    const warn = 'Deckle not set: enter it, or pick a paper, to know the reel width.';
+                    if (!paper.warnings.includes(warn)) paper.warnings.push(warn);
+                }
+                addNeed({ ...spec, kgPerBox: typed * share, part: product.name }, netBoxes * typed * share, product.name, counts);
+            });
+            paper.warnings.push('Using the typed weight per box.');
+        } else {
+            paper.warnings.push('Enter the weight per box to include it in Paper to order.');
         }
-        paper.needs.forEach(n => {
-            let line = lines.get(n.key);
-            if (!line) {
-                line = {
-                    key: n.key, paperType: n.paperType, bf: n.bf, gsm: n.gsm, reelInch: n.reelInch,
-                    requiredKg: 0, stockKg: 0, onOrderKg: 0, needKg: 0, usedIn: [],
-                };
-                lines.set(n.key, line);
-            }
-            line.requiredKg += netBoxes * n.kgPerBox * scale;
-            const name = n.part === product.name ? product.name : `${product.name} (${n.part})`;
-            if (netBoxes > 0 && !line.usedIn.includes(name)) line.usedIn.push(name);
-        });
-        return { input, product, paper, boxKg, weightTyped: typed > 0, totalQty, netBoxes, surplusBoxes, netKg: netBoxes * boxKg };
+
+        return { input, product, paper, eff, boxKg, weightTyped: typed > 0, totalQty, netBoxes, surplusBoxes, netKg: netBoxes * boxKg };
     });
 
     const papers = Array.from(lines.values())
@@ -468,6 +624,9 @@ export const startFrom = (source: PaperPlan, withQuantities: boolean): PaperPlan
         boxStock: withQuantities ? r.boxStock : 0,
         reelInch: r.reelInch ?? null,
         weightKg: r.weightKg ?? null,
+        deckleMm: r.deckleMm ?? null,
+        ...(r.paperPicks ? { paperPicks: { ...r.paperPicks } } : {}),
+        split1Pct: r.split1Pct ?? null,
     })),
     paperStock: withQuantities ? { ...source.paperStock } : {},
 });
@@ -500,3 +659,5 @@ export const rawMaterialForLine = (line: Pick<PaperLine, 'paperType' | 'bf' | 'g
     if (line.bf) parts.push(line.bf);
     return { type, name: parts.join(' - '), size, gsm: String(line.gsm), bf: line.bf, units: ['KG'] };
 };
+
+export const reelText = (inch: number) => (inch > 0 ? formatInch(inch) : 'Reel not set');

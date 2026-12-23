@@ -29,6 +29,7 @@ const fromFirestore = (snapshot: QueryDocumentSnapshot<DocumentData>): Product =
         // edited product reopened with its layers gone.
         layers: data.layers,
         qcTolerances: data.qcTolerances,
+        planning: data.planning,
         createdBy: data.createdBy,
         createdAt: data.createdAt,
         lastModifiedBy: data.lastModifiedBy,

@@ -3,12 +3,13 @@
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Loader2, ShoppingCart } from 'lucide-react';
-import type { Party, PurchaseOrderItem, RawMaterial } from '@/lib/types';
+import type { Party, PurchaseOrder, PurchaseOrderItem, RawMaterial } from '@/lib/types';
 import {
-    findRawMaterial, formatInch, lineKg, paperLabel, PO_PREFILL_KEY, rawMaterialForLine,
+    findRawMaterial, lineKg, paperLabel, PO_PREFILL_KEY, rawMaterialForLine, reelText, UNSPECIFIED,
     type PaperLine,
 } from '@/lib/paper-planning';
 import { addRawMaterial } from '@/services/raw-material-service';
+import { updatePurchaseOrder } from '@/services/purchase-order-service';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -19,6 +20,7 @@ import { useToast } from '@/hooks/use-toast';
 import { fmt, kg, NumCell, TABLE_BOX } from './shared';
 
 const NONE = '__none__';
+const NEW_PO = '__new__';
 const CREATABLE = ['KRAFT', 'VIRGIN'];
 
 /** kg or ton unit of a material, preferring kg. */
@@ -29,9 +31,9 @@ const weightUnit = (m: RawMaterial) => {
     return ton ? { unit: ton, perKg: 1 / 1000 } : null;
 };
 
-export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, parties, username, monthText }: {
+export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, parties, drafts, username, monthText }: {
     open: boolean; onOpenChange: (v: boolean) => void; papers: PaperLine[]; rawMaterials: RawMaterial[];
-    parties: Party[]; username: string; monthText: string;
+    parties: Party[]; drafts: PurchaseOrder[]; username: string; monthText: string;
 }) {
     const router = useRouter();
     const { toast } = useToast();
@@ -41,6 +43,8 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
     const [qty, setQty] = useState<Record<string, number>>({});
     const [supplier, setSupplier] = useState<string>(NONE);
     const [createMissing, setCreateMissing] = useState(true);
+    const [target, setTarget] = useState<string>(NEW_PO);
+    const draft = drafts.find(d => d.id === target);
     const [busy, setBusy] = useState(false);
 
     const isPicked = (l: PaperLine) => picked[l.key] ?? l.needKg > 0;
@@ -51,6 +55,7 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
         .sort((a, b) => a.name.localeCompare(b.name)), [parties]);
 
     const rowInfo = (l: PaperLine) => {
+        if (l.paperType === UNSPECIFIED || l.reelInch <= 0) return { kind: 'incomplete' as const };
         const m = findRawMaterial(l, rawMaterials);
         if (m) {
             const u = weightUnit(m);
@@ -62,7 +67,7 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
     const chosen = lines.filter(l => isPicked(l) && qtyOf(l) > 0);
     const blocked = chosen.filter(l => {
         const k = rowInfo(l).kind;
-        return k === 'no-unit' || k === 'unsupported' || (k === 'create' && !createMissing);
+        return k === 'no-unit' || k === 'unsupported' || k === 'incomplete' || (k === 'create' && !createMissing);
     });
 
     const handleConvert = async () => {
@@ -92,6 +97,20 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
                 toast({ title: 'Nothing to order', description: 'Select at least one paper that can be ordered.', variant: 'destructive' });
                 return;
             }
+            if (draft) {
+                // Same material and unit already on the draft: add to that line.
+                const merged = (draft.items || []).map(i => ({ ...i }));
+                items.forEach(item => {
+                    const same = merged.find(m => m.rawMaterialId === item.rawMaterialId && m.unit.toLowerCase() === item.unit.toLowerCase());
+                    if (same) same.quantity = String(Number(((parseFloat(same.quantity) || 0) + (parseFloat(item.quantity) || 0)).toFixed(3)));
+                    else merged.push(item);
+                });
+                await updatePurchaseOrder(draft.id, { items: merged, lastModifiedBy: username });
+                toast({ title: `Added to draft ${draft.poNumber}`, description: `${items.length} paper line(s). Check and finalise the PO.` });
+                onOpenChange(false);
+                router.push(`/purchase-orders/edit?id=${draft.id}`);
+                return;
+            }
             const party = suppliers.find(p => p.id === supplier);
             const prefill = {
                 items,
@@ -111,14 +130,26 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
         <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="max-w-4xl max-h-[92vh] overflow-y-auto">
                 <DialogHeader>
-                    <DialogTitle>Convert plan to purchase order</DialogTitle>
+                    <DialogTitle>Order paper</DialogTitle>
                     <DialogDescription>
-                        {monthText}: tick the papers, adjust kg if needed and pick the supplier. The New PO form opens filled in; check it and save.
+                        {monthText}: tick the papers and adjust kg. Start a new PO (pick the supplier), or add the lines to a draft PO. The PO opens for you to check and save.
                     </DialogDescription>
                 </DialogHeader>
 
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between">
                     <div className="space-y-1">
+                        <Label className="text-xs">Order into</Label>
+                        <Select value={target} onValueChange={setTarget}>
+                            <SelectTrigger className="w-72"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                                <SelectItem value={NEW_PO}>New purchase order</SelectItem>
+                                {drafts.map(d => (
+                                    <SelectItem key={d.id} value={d.id}>Draft {d.poNumber || '(no number)'} · {d.companyName || 'no supplier'} · {(d.items || []).length} item(s)</SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                    </div>
+                    {!draft && <div className="space-y-1">
                         <Label className="text-xs">Supplier</Label>
                         <Select value={supplier} onValueChange={setSupplier}>
                             <SelectTrigger className="w-72"><SelectValue /></SelectTrigger>
@@ -127,7 +158,7 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
                                 {suppliers.map(p => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
                             </SelectContent>
                         </Select>
-                    </div>
+                    </div>}
                     <label className="flex items-center gap-2 text-xs">
                         <Checkbox checked={createMissing} onCheckedChange={v => setCreateMissing(v === true)} />
                         Create missing paper raw materials (unit KG)
@@ -155,7 +186,7 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
                                     <TableRow key={l.key}>
                                         <TableCell><Checkbox checked={isPicked(l)} onCheckedChange={v => setPicked(p => ({ ...p, [l.key]: v === true }))} /></TableCell>
                                         <TableCell>
-                                            <div className="font-medium text-sm">{paperLabel(l)} @ {formatInch(l.reelInch)}</div>
+                                            <div className="font-medium text-sm">{paperLabel(l)} @ {reelText(l.reelInch)}</div>
                                             <div className="text-[0.625rem] text-muted-foreground">Required {kg(l.requiredKg)} · stock {kg(l.stockKg)} · ordered {kg(l.onOrderKg)}</div>
                                         </TableCell>
                                         <TableCell className="text-right font-mono text-xs">{kg(l.needKg)}</TableCell>
@@ -167,6 +198,7 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
                                             {info.kind === 'create' && <span className={createMissing ? 'text-blue-600' : 'text-amber-600'}>{createMissing ? `Will be created: ${rawMaterialForLine(l).name}` : 'Missing (tick “Create missing”)'}</span>}
                                             {info.kind === 'no-unit' && <span className="text-amber-600">{info.material.name} has no KG/TON unit</span>}
                                             {info.kind === 'unsupported' && <span className="text-amber-600">{l.paperType} paper: add it in Raw Materials</span>}
+                                            {info.kind === 'incomplete' && <span className="text-amber-600">Choose the paper / deckle on the Orders &amp; stock tab first</span>}
                                         </TableCell>
                                     </TableRow>
                                 );
@@ -180,7 +212,7 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
                     <Button variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
                     <Button onClick={handleConvert} disabled={busy || chosen.length === blocked.length}>
                         {busy ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <ShoppingCart className="mr-2 h-4 w-4" />}
-                        Create PO ({chosen.length - blocked.length} line{chosen.length - blocked.length === 1 ? '' : 's'})
+                        {draft ? 'Add to draft' : 'Create PO'} ({chosen.length - blocked.length} line{chosen.length - blocked.length === 1 ? '' : 's'})
                     </Button>
                 </DialogFooter>
             </DialogContent>

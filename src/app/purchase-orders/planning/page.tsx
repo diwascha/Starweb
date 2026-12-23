@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import NepaliDate from 'nepali-date-converter';
 import { CalendarDays, ChevronsUpDown, FileText, Loader2, Plus, Save, Search, Undo2 } from 'lucide-react';
 import type { Party, Product, PurchaseOrder, RawMaterial } from '@/lib/types';
-import { onProductsUpdate } from '@/services/product-service';
+import { onProductsUpdate, updateProduct } from '@/services/product-service';
 import { onRawMaterialsUpdate } from '@/services/raw-material-service';
 import { onPurchaseOrdersUpdate } from '@/services/purchase-order-service';
 import { onPartiesUpdate } from '@/services/party-service';
@@ -12,7 +12,7 @@ import {
     getLegacyPlan, onPlanMonthsUpdate, onPlanMonthUpdate, savePlanMonth,
 } from '@/services/paper-planning-service';
 import {
-    computePlan, customerOf, monthKey, monthLabel, openOrderKg, reelOptions, shiftMonth, snapshotOf, startFrom,
+    computePlan, customerOf, defaultsToSave, monthKey, monthLabel, openOrderKg, rawMaterialPaperKey, shiftMonth, snapshotOf, startFrom,
     type PaperPlan, type PlanMonth, type PlanRowInput,
 } from '@/lib/paper-planning';
 import { Card, CardContent } from '@/components/ui/card';
@@ -29,7 +29,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { useOwnershipScope } from '@/hooks/use-ownership-scope';
 import { OrderStatusReport } from './_components/order-status-report';
-import { OrdersTab, PaperTab, StockTab } from './_components/plan-tables';
+import { OrdersStockTab, PaperTab, type SavedField } from './_components/plan-tables';
 import { HistoryTab } from './_components/history-tab';
 import { ConvertPoDialog } from './_components/convert-po-dialog';
 import { fmt, kg } from './_components/shared';
@@ -110,14 +110,37 @@ export default function PaperPlanningPage() {
     };
 
     const open = useMemo(() => openOrderKg(orders, rawMaterials), [orders, rawMaterials]);
-    const result = useMemo(() => computePlan(draft, products, open.kg), [draft, products, open.kg]);
-    const reels = useMemo(() => reelOptions(rawMaterials), [rawMaterials]);
+    const paperMaterials = useMemo(
+        () => rawMaterials.filter(m => rawMaterialPaperKey(m)).sort((a, b) => (a.name || '').localeCompare(b.name || '')),
+        [rawMaterials]
+    );
+    const result = useMemo(() => computePlan(draft, products, open.kg, paperMaterials), [draft, products, open.kg, paperMaterials]);
 
     const updateRow = (index: number, patch: Partial<PlanRowInput>) =>
         setDraft(p => ({ ...p, rows: p.rows.map((r, i) => (i === index ? { ...r, ...patch } : r)) }));
+    const setPick = (index: number, slot: string, id: string) =>
+        setDraft(p => ({
+            ...p,
+            rows: p.rows.map((r, i) => (i === index ? { ...r, paperPicks: { ...(r.paperPicks || {}), [slot]: id } } : r)),
+        }));
+    /** Drop a value saved on the product (the row's own value is untouched). */
+    const forget = (productId: string, field: SavedField, slot?: string) => {
+        const product = products.find(p => p.id === productId);
+        if (!product?.planning) return;
+        const planning = { ...product.planning };
+        if (field === 'paperPicks') {
+            const picks = { ...(planning.paperPicks || {}) };
+            if (slot) delete picks[slot];
+            planning.paperPicks = picks;
+        } else {
+            planning[field] = null;
+        }
+        updateProduct(productId, { planning, lastModifiedBy: user?.username })
+            .catch(e => toast({ title: 'Could not update the product', description: String(e?.message || e), variant: 'destructive' }));
+    };
     const removeRow = (index: number) => setDraft(p => ({ ...p, rows: p.rows.filter((_, i) => i !== index) }));
     const addProduct = (productId: string) => {
-        setDraft(p => ({ ...p, rows: [...p.rows, { productId, pendingQty: 0, newQty: 0, boxStock: 0, reelInch: null, weightKg: null }] }));
+        setDraft(p => ({ ...p, rows: [...p.rows, { productId, pendingQty: 0, newQty: 0, boxStock: 0, reelInch: null, weightKg: null, deckleMm: null, split1Pct: null }] }));
         setPickerOpen(false);
     };
     const setStock = (key: string, value: number) =>
@@ -141,7 +164,22 @@ export default function PaperPlanningPage() {
     const handleSave = () => {
         if (!user) return;
         savePlanMonth(month, draft, snapshotOf(result), user.username);
-        toast({ title: `${monthLabel(month)} saved` });
+        // Deckle, weight and papers typed here are kept on the product, so
+        // the next month (or a new sheet) starts with them.
+        let remembered = 0;
+        draft.rows.forEach(row => {
+            const product = products.find(p => p.id === row.productId);
+            const next = product && defaultsToSave(row, product);
+            if (product && next) {
+                remembered += 1;
+                updateProduct(product.id, { planning: next, lastModifiedBy: user.username })
+                    .catch(e => toast({ title: `Could not save defaults for ${product.name}`, description: String(e?.message || e), variant: 'destructive' }));
+            }
+        });
+        toast({
+            title: `${monthLabel(month)} saved`,
+            description: remembered ? `Deckle / weight / paper remembered for ${remembered} product(s).` : undefined,
+        });
     };
 
     // Month choices: saved months, this month and the next one.
@@ -250,18 +288,17 @@ export default function PaperPlanningPage() {
             <Tabs value={tab} onValueChange={setTab}>
                 <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
                     <TabsList className="w-full justify-start overflow-x-auto md:w-auto">
-                        <TabsTrigger value="orders">Orders</TabsTrigger>
-                        <TabsTrigger value="stock">Box stock</TabsTrigger>
+                        <TabsTrigger value="orders">Orders &amp; stock</TabsTrigger>
                         <TabsTrigger value="paper">Paper to order{result.papers.some(p => p.needKg > 0) ? ` (${result.papers.filter(p => p.needKg > 0).length})` : ''}</TabsTrigger>
                         <TabsTrigger value="history">History</TabsTrigger>
                     </TabsList>
-                    {(tab === 'orders' || tab === 'stock') && (
+                    {tab === 'orders' && (
                         <div className="flex gap-2">
                             <div className="relative">
                                 <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
                                 <Input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search product, size, customer" className="h-9 w-64 pl-8" />
                             </div>
-                            {canEdit && tab === 'orders' && (
+                            {canEdit && (
                                 <Popover open={pickerOpen} onOpenChange={setPickerOpen}>
                                     <PopoverTrigger asChild>
                                         <Button variant="outline" className="h-9 shrink-0"><Plus className="mr-2 h-4 w-4" />Add product<ChevronsUpDown className="ml-2 h-3 w-3 opacity-50" /></Button>
@@ -292,10 +329,8 @@ export default function PaperPlanningPage() {
                     )}
                 </div>
                 <TabsContent value="orders" className="mt-3">
-                    <OrdersTab rows={visibleRows} result={result} canEdit={canEdit} loading={products.length === 0} reels={reels} updateRow={updateRow} removeRow={removeRow} />
-                </TabsContent>
-                <TabsContent value="stock" className="mt-3">
-                    <StockTab rows={visibleRows} result={result} canEdit={canEdit} loading={products.length === 0} updateRow={updateRow} />
+                    <OrdersStockTab rows={visibleRows} result={result} canEdit={canEdit} loading={products.length === 0} materials={paperMaterials}
+                        updateRow={updateRow} setPick={setPick} removeRow={removeRow} forget={forget} />
                 </TabsContent>
                 <TabsContent value="paper" className="mt-3">
                     <PaperTab result={result} draft={draft} canEdit={canEdit} canCreatePo={canCreatePo} dirty={dirty}
@@ -309,7 +344,7 @@ export default function PaperPlanningPage() {
             <OrderStatusReport open={reportOpen} onOpenChange={setReportOpen} result={result} monthText={monthLabel(month)} />
             {convertOpen && (
                 <ConvertPoDialog open={convertOpen} onOpenChange={setConvertOpen} papers={result.papers} rawMaterials={rawMaterials}
-                    parties={parties} username={user?.username || ''} monthText={monthLabel(month)} />
+                    parties={parties} drafts={orders.filter(po => po.isDraft)} username={user?.username || ''} monthText={monthLabel(month)} />
             )}
         </div>
         </TooltipProvider>

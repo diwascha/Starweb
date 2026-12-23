@@ -1,77 +1,191 @@
 'use client';
 
-import Link from 'next/link';
-import { AlertTriangle, Check, Info, ShoppingCart, Trash2 } from 'lucide-react';
+import { AlertTriangle, Check, Info, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
 import type { RawMaterial } from '@/lib/types';
 import {
-    customerOf, findRawMaterial, formatInch, paperLabel,
-    type PaperPlan, type PlanResult, type PlanRowInput, type PlanRowResult,
+    customerOf, findRawMaterial, formatInch, paperLabel, reelText, rawMaterialPaperKey, REMOVED, UNSPECIFIED,
+    type PaperPlan, type PaperSlot, type PlanResult, type PlanRowInput, type PlanRowResult,
 } from '@/lib/paper-planning';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { fmt, kg, NumCell, TABLE_BOX } from './shared';
 
 type Indexed = { r: PlanRowResult; i: number };
+export type SavedField = 'deckleMm' | 'weightKg' | 'paperPicks';
 
-function ProductCell({ r, loading }: { r: PlanRowResult; loading: boolean }) {
-    return (
-        <TableCell className="max-w-[220px]">
-            <div className="font-medium truncate" title={r.product?.name}>{r.product?.name || (loading ? 'Loading…' : 'Deleted product')}</div>
-            <div className="text-[0.625rem] text-muted-foreground truncate">
-                {r.product
-                    ? `${r.product.specification?.dimension || 'no size'} · ${r.product.specification?.ply || '?'} ply · ${customerOf(r.product)}`
-                    : loading ? '' : 'This product no longer exists. Remove the row.'}
-            </div>
-            {r.paper?.warnings.map(w => (
-                <div key={w} className="flex items-center gap-1 text-[0.625rem] text-amber-600"><AlertTriangle className="h-3 w-3 shrink-0" />{w}</div>
-            ))}
-        </TableCell>
-    );
-}
+const AUTO = '__auto__';
+const STICKY = 'sticky left-0 z-[1] bg-background';
 
 const Empty = ({ cols, text }: { cols: number; text: string }) => (
     <TableRow><TableCell colSpan={cols} className="text-center text-muted-foreground py-10">{text}</TableCell></TableRow>
 );
 
-// --- Orders ------------------------------------------------------------------
+/** "saved" marker for a value that came from the product, with a forget button. */
+function SavedTag({ onForget, canEdit }: { onForget: () => void; canEdit: boolean }) {
+    return (
+        <span className="inline-flex items-center gap-0.5 text-[0.625rem] text-blue-600">
+            saved
+            {canEdit && (
+                <button type="button" onClick={onForget} title="Forget the saved value for this product" className="rounded hover:bg-blue-100 dark:hover:bg-blue-950">
+                    <X className="h-3 w-3" />
+                </button>
+            )}
+        </span>
+    );
+}
 
-export function OrdersTab({ rows, result, canEdit, loading, reels, updateRow, removeRow }: {
-    rows: Indexed[]; result: PlanResult; canEdit: boolean; loading: boolean; reels: number[];
-    updateRow: (i: number, patch: Partial<PlanRowInput>) => void; removeRow: (i: number) => void;
+/** One raw-material dropdown. Papers matching the designed paper are listed first. */
+function PaperSelect({ value, onChange, materials, match, autoLabel, disabled }: {
+    value: string; onChange: (v: string) => void; materials: RawMaterial[];
+    match?: PaperSlot; autoLabel: string; disabled?: boolean;
 }) {
-    const reelChoices = (current?: number | null) =>
-        current && !reels.includes(current) ? [...reels, current].sort((a, b) => a - b) : reels;
+    const isMatch = (m: RawMaterial) => !!match && rawMaterialPaperKey(m)?.startsWith(`${match.paperType}|${match.bf}|${match.gsm}|`);
+    const matching = materials.filter(isMatch);
+    const others = materials.filter(m => !isMatch(m));
+    const known = !value || value === AUTO || materials.some(m => m.id === value);
+    return (
+        <Select value={value || AUTO} onValueChange={onChange} disabled={disabled}>
+            <SelectTrigger className="h-8 w-56 text-xs"><SelectValue /></SelectTrigger>
+            <SelectContent>
+                <SelectItem value={AUTO} className="text-xs">{autoLabel}</SelectItem>
+                {!known && <SelectItem value={value} className="text-xs text-amber-600">Removed raw material</SelectItem>}
+                {matching.length > 0 && (
+                    <SelectGroup>
+                        <SelectLabel className="text-[0.625rem]">Same paper as designed</SelectLabel>
+                        {matching.map(m => <SelectItem key={m.id} value={m.id} className="text-xs">{m.name || `${m.type} ${m.size}"`}</SelectItem>)}
+                    </SelectGroup>
+                )}
+                {others.length > 0 && (
+                    <SelectGroup>
+                        <SelectLabel className="text-[0.625rem]">{match ? 'Other papers' : 'Paper raw materials'}</SelectLabel>
+                        {others.map(m => <SelectItem key={m.id} value={m.id} className="text-xs">{m.name || `${m.type} ${m.size}"`}</SelectItem>)}
+                    </SelectGroup>
+                )}
+            </SelectContent>
+        </Select>
+    );
+}
+
+function PaperCell({ r, i, materials, canEdit, setPick, updateRow, forget }: {
+    r: PlanRowResult; i: number; materials: RawMaterial[]; canEdit: boolean;
+    setPick: (i: number, slot: string, id: string) => void;
+    updateRow: (i: number, patch: Partial<PlanRowInput>) => void;
+    forget: (productId: string, field: SavedField, slot?: string) => void;
+}) {
+    const p = r.paper;
+    const eff = r.eff;
+    if (!p || !eff || !r.product) return <span className="text-xs text-muted-foreground">—</span>;
+    const own = r.input.paperPicks || {};
+    const valueOf = (slot: string) => (slot in own ? (own[slot] === REMOVED ? '' : own[slot]) : eff.paperPicks[slot] || '');
+    const saved = (slot: string) => eff.fromSaved.picks.includes(slot)
+        ? <SavedTag canEdit={canEdit} onForget={() => forget(r.input.productId, 'paperPicks', slot)} /> : null;
+    const pick = (slot: string) => (v: string) => setPick(i, slot, v === AUTO ? '' : v);
+
+    if (p.hasDesign) {
+        return (
+            <div className="flex flex-col gap-1.5">
+                {p.slots.map(s => (
+                    <div key={s.slot}>
+                        <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
+                            {s.roles.join(', ')} · {paperLabel(s)} {saved(s.slot)}
+                        </div>
+                        <PaperSelect value={valueOf(s.slot)} onChange={pick(s.slot)} materials={materials} match={s}
+                            autoLabel={`Auto: as designed @ ${reelText(p.reelInch)}`} disabled={!canEdit} />
+                    </div>
+                ))}
+            </div>
+        );
+    }
+
+    // No Box Designer paper: choose one paper, or two with a split.
+    const showP2 = ('p2' in own ? own.p2 !== REMOVED : !!eff.paperPicks.p2);
+    return (
+        <div className="flex flex-col gap-1.5">
+            <div>
+                <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">Paper 1 {saved('p1')}</div>
+                <PaperSelect value={valueOf('p1')} onChange={pick('p1')} materials={materials} autoLabel="Not chosen" disabled={!canEdit} />
+            </div>
+            {showP2 ? (
+                <div>
+                    <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
+                        Paper 2 {saved('p2')}
+                        {canEdit && <button type="button" className="ml-auto text-destructive" onClick={() => setPick(i, 'p2', REMOVED)} title="Remove paper 2"><X className="h-3 w-3" /></button>}
+                    </div>
+                    <PaperSelect value={valueOf('p2')} onChange={pick('p2')} materials={materials} autoLabel="Not chosen" disabled={!canEdit} />
+                    <div className="mt-1 flex items-center gap-1 text-[0.625rem] text-muted-foreground">
+                        Paper 1 share
+                        <NumCell value={r.input.split1Pct ?? eff.split1Pct ?? null} placeholder="50" className="h-7 w-14"
+                            disabled={!canEdit} onChange={v => updateRow(i, { split1Pct: Math.min(100, v) })} />%
+                    </div>
+                </div>
+            ) : canEdit && (
+                <button type="button" className="flex items-center gap-1 text-[0.625rem] text-blue-600" onClick={() => setPick(i, 'p2', '')}>
+                    <Plus className="h-3 w-3" />Second paper (combination)
+                </button>
+            )}
+        </div>
+    );
+}
+
+// --- Orders & box stock ------------------------------------------------------
+
+export function OrdersStockTab({ rows, result, canEdit, loading, materials, updateRow, setPick, removeRow, forget }: {
+    rows: Indexed[]; result: PlanResult; canEdit: boolean; loading: boolean; materials: RawMaterial[];
+    updateRow: (i: number, patch: Partial<PlanRowInput>) => void;
+    setPick: (i: number, slot: string, id: string) => void;
+    removeRow: (i: number) => void;
+    forget: (productId: string, field: SavedField, slot?: string) => void;
+}) {
     const t = result.totals;
+    const ready = (r: PlanRowResult) => Math.min(Math.max(0, r.input.boxStock || 0), r.totalQty);
     return (
         <div className={TABLE_BOX}>
-            <Table className="min-w-[960px]">
+            <Table className="min-w-[1500px]">
                 <TableHeader>
                     <TableRow>
-                        <TableHead className="w-8">#</TableHead>
-                        <TableHead>Product</TableHead>
-                        <TableHead className="text-right" title="Gross kg per box from the Box Designer data (every layer and accessory, wastage included). Type to override; clear to go back.">Weight (kg/box)</TableHead>
-                        <TableHead title="Deckle = shorter side + height + 20 mm. Auto rounds it up to the next half inch; or pick a reel width from your paper raw materials.">Deckle / Reel</TableHead>
+                        <TableHead className={cn(STICKY, 'z-20 w-[230px]')}>Product</TableHead>
+                        <TableHead className="text-right" title="Gross kg per box from the Box Designer data (layers and accessories, wastage included). Type to override. Saved on the product for next time.">Weight (kg/box)</TableHead>
+                        <TableHead className="text-right" title="Deckle = shorter side + height + 20 mm. Type to override (needed when the product has no box size). Saved on the product for next time.">Deckle (mm)</TableHead>
+                        <TableHead title="Choose the paper raw material for each paper of the box; it decides the reel width. Saved on the product for next time.">Paper / reel</TableHead>
                         <TableHead className="text-right">Pending order</TableHead>
                         <TableHead className="text-right">New order</TableHead>
                         <TableHead className="text-right">Total order</TableHead>
+                        <TableHead className="text-right">Box stock</TableHead>
+                        <TableHead className="text-right" title="Boxes in stock, up to the order quantity">Ready</TableHead>
+                        <TableHead className="text-right" title="Order − box stock, never below 0">To make</TableHead>
+                        <TableHead className="text-right">Paper (kg)</TableHead>
                         <TableHead className="w-10" />
                     </TableRow>
                 </TableHeader>
                 <TableBody>
-                    {rows.length === 0 && <Empty cols={8} text="No products. Use “Add product”." />}
+                    {rows.length === 0 && <Empty cols={12} text="No products. Use “Add product”." />}
                     {rows.map(({ r, i }) => {
                         const p = r.paper;
+                        const eff = r.eff;
                         return (
-                            <TableRow key={`${r.input.productId}-${i}`}>
-                                <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
-                                <ProductCell r={r} loading={loading} />
+                            <TableRow key={`${r.input.productId}-${i}`} className="align-top">
+                                <TableCell className={cn(STICKY, 'max-w-[230px]')}>
+                                    <div className="font-medium truncate" title={r.product?.name}>
+                                        <span className="mr-1 text-xs text-muted-foreground">{i + 1}.</span>
+                                        {r.product?.name || (loading ? 'Loading…' : 'Deleted product')}
+                                    </div>
+                                    <div className="text-[0.625rem] text-muted-foreground truncate">
+                                        {r.product
+                                            ? `${r.product.specification?.dimension || 'no size'} · ${r.product.specification?.ply || '?'} ply · ${customerOf(r.product)}`
+                                            : loading ? '' : 'This product no longer exists. Remove the row.'}
+                                    </div>
+                                    {p?.warnings.map(w => (
+                                        <div key={w} className="flex items-start gap-1 text-[0.625rem] text-amber-600 whitespace-normal"><AlertTriangle className="mt-px h-3 w-3 shrink-0" />{w}</div>
+                                    ))}
+                                </TableCell>
                                 <TableCell className="text-right">
                                     <div className="flex items-center justify-end gap-1">
                                         <NumCell value={r.input.weightKg} step="0.001" className="w-20"
-                                            placeholder={p ? fmt(p.boxKg, 3) : ''} disabled={!canEdit || !r.product}
+                                            placeholder={eff?.fromSaved.weight ? fmt(eff.weightKg || 0, 3) : p?.hasDesign ? fmt(p.boxKg, 3) : 'enter'}
+                                            disabled={!canEdit || !r.product}
                                             onChange={v => updateRow(i, { weightKg: v || null })} />
                                         {p && p.needs.length > 0 && (
                                             <Tooltip>
@@ -81,34 +195,42 @@ export function OrdersTab({ rows, result, canEdit, loading, reels, updateRow, re
                                                         <div key={n.key + n.part}>{n.part !== r.product?.name ? `${n.part}: ` : ''}{paperLabel(n)} @ {formatInch(n.reelInch)} = {fmt(n.kgPerBox, 4)} kg</div>
                                                     ))}
                                                     <div className="mt-1 text-muted-foreground">Calculated {fmt(p.boxKg, 3)} kg/box, wastage {p.wastagePercent}% included</div>
-                                                    {r.weightTyped && <div className="text-amber-500">Typed weight in use: every paper is scaled by the same factor.</div>}
                                                 </TooltipContent>
                                             </Tooltip>
                                         )}
                                     </div>
-                                    {r.weightTyped && p && <div className="text-[0.625rem] text-amber-600">calc. {fmt(p.boxKg, 3)}</div>}
+                                    {eff?.fromSaved.weight && <div><SavedTag canEdit={canEdit} onForget={() => forget(r.input.productId, 'weightKg')} /></div>}
+                                    {!eff?.fromSaved.weight && r.weightTyped && p?.hasDesign && <div className="text-[0.625rem] text-amber-600">calc. {fmt(p.boxKg, 3)}</div>}
+                                </TableCell>
+                                <TableCell className="text-right">
+                                    <NumCell value={r.input.deckleMm} className="ml-auto w-20"
+                                        placeholder={p && p.deckleMm > 0 ? fmt(p.deckleMm) : 'enter'}
+                                        disabled={!canEdit || !r.product}
+                                        onChange={v => updateRow(i, { deckleMm: v || null })} />
+                                    <div className="text-[0.625rem] text-muted-foreground">
+                                        {p && p.deckleMm > 0 ? `${fmt(p.deckleMm / 25.4, 2)}" → ${reelText(p.autoReelInch)}` : ''}
+                                    </div>
+                                    {eff?.fromSaved.deckle && <SavedTag canEdit={canEdit} onForget={() => forget(r.input.productId, 'deckleMm')} />}
+                                    {!!r.input.reelInch && (
+                                        <div className="text-[0.625rem] text-amber-600">
+                                            reel fixed {formatInch(r.input.reelInch)}
+                                            {canEdit && <button type="button" className="ml-1 underline" onClick={() => updateRow(i, { reelInch: null })}>clear</button>}
+                                        </div>
+                                    )}
                                 </TableCell>
                                 <TableCell>
-                                    <div className="flex items-center gap-2">
-                                        <span className="text-[0.625rem] text-muted-foreground whitespace-nowrap">{p ? `${fmt(p.deckleMm)} mm` : '—'}</span>
-                                        <Select value={r.input.reelInch ? String(r.input.reelInch) : 'auto'}
-                                            onValueChange={v => updateRow(i, { reelInch: v === 'auto' ? null : parseFloat(v) })}
-                                            disabled={!canEdit || !p}>
-                                            <SelectTrigger className="h-8 w-28 text-xs font-mono"><SelectValue /></SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem value="auto" className="text-xs">Auto {p ? formatInch(p.autoReelInch) : ''}</SelectItem>
-                                                {reelChoices(r.input.reelInch).map(inch => (
-                                                    <SelectItem key={inch} value={String(inch)} className="text-xs font-mono">
-                                                        {formatInch(inch)}{p && inch * 25.4 < p.deckleMm ? ' (narrower than deckle)' : ''}
-                                                    </SelectItem>
-                                                ))}
-                                            </SelectContent>
-                                        </Select>
-                                    </div>
+                                    <PaperCell r={r} i={i} materials={materials} canEdit={canEdit} setPick={setPick} updateRow={updateRow} forget={forget} />
                                 </TableCell>
                                 <TableCell className="text-right"><NumCell value={r.input.pendingQty} disabled={!canEdit} onChange={v => updateRow(i, { pendingQty: v })} className="ml-auto" /></TableCell>
                                 <TableCell className="text-right"><NumCell value={r.input.newQty} disabled={!canEdit} onChange={v => updateRow(i, { newQty: v })} className="ml-auto" /></TableCell>
                                 <TableCell className="text-right font-mono text-xs font-semibold">{fmt(r.totalQty)}</TableCell>
+                                <TableCell className="text-right"><NumCell value={r.input.boxStock} disabled={!canEdit} onChange={v => updateRow(i, { boxStock: v })} className="ml-auto" /></TableCell>
+                                <TableCell className="text-right font-mono text-xs text-emerald-600">{fmt(ready(r))}</TableCell>
+                                <TableCell className="text-right font-mono text-xs font-semibold">
+                                    {fmt(r.netBoxes)}
+                                    {r.surplusBoxes > 0 && <div className="text-[0.625rem] font-normal text-muted-foreground">+{fmt(r.surplusBoxes)} spare</div>}
+                                </TableCell>
+                                <TableCell className="text-right font-mono text-xs">{kg(r.netKg)}</TableCell>
                                 <TableCell>
                                     {canEdit && (
                                         <Button variant="ghost" size="icon" className="h-8 w-8 text-destructive" onClick={() => removeRow(i)} aria-label="Remove row">
@@ -123,67 +245,16 @@ export function OrdersTab({ rows, result, canEdit, loading, reels, updateRow, re
                 {result.rows.length > 0 && (
                     <TableFooter>
                         <TableRow className="font-semibold">
-                            <TableCell colSpan={4}>Total, all {result.rows.length} products</TableCell>
+                            <TableCell className={STICKY}>Total, all {result.rows.length} products</TableCell>
+                            <TableCell colSpan={3} />
                             <TableCell className="text-right font-mono text-xs">{fmt(t.pending)}</TableCell>
                             <TableCell className="text-right font-mono text-xs">{fmt(t.newQty)}</TableCell>
-                            <TableCell className="text-right font-mono text-xs">{fmt(t.total)}</TableCell>
-                            <TableCell />
-                        </TableRow>
-                    </TableFooter>
-                )}
-            </Table>
-        </div>
-    );
-}
-
-// --- Box stock ---------------------------------------------------------------
-
-export function StockTab({ rows, result, canEdit, loading, updateRow }: {
-    rows: Indexed[]; result: PlanResult; canEdit: boolean; loading: boolean;
-    updateRow: (i: number, patch: Partial<PlanRowInput>) => void;
-}) {
-    const t = result.totals;
-    const ready = (r: PlanRowResult) => Math.min(Math.max(0, r.input.boxStock || 0), r.totalQty);
-    return (
-        <div className={TABLE_BOX}>
-            <Table className="min-w-[860px]">
-                <TableHeader>
-                    <TableRow>
-                        <TableHead className="w-8">#</TableHead>
-                        <TableHead>Product</TableHead>
-                        <TableHead className="text-right">Total order</TableHead>
-                        <TableHead className="text-right">Box stock</TableHead>
-                        <TableHead className="text-right" title="Boxes in stock, up to the order quantity">Ready to dispatch</TableHead>
-                        <TableHead className="text-right" title="Order − ready: boxes still to make. Never below 0.">To make (net boxes)</TableHead>
-                        <TableHead className="text-right">Spare stock</TableHead>
-                        <TableHead className="text-right">Paper for net boxes (kg)</TableHead>
-                    </TableRow>
-                </TableHeader>
-                <TableBody>
-                    {rows.length === 0 && <Empty cols={8} text="No products. Add them on the Orders tab." />}
-                    {rows.map(({ r, i }) => (
-                        <TableRow key={`${r.input.productId}-${i}`}>
-                            <TableCell className="text-xs text-muted-foreground">{i + 1}</TableCell>
-                            <ProductCell r={r} loading={loading} />
-                            <TableCell className="text-right font-mono text-xs">{fmt(r.totalQty)}</TableCell>
-                            <TableCell className="text-right"><NumCell value={r.input.boxStock} disabled={!canEdit} onChange={v => updateRow(i, { boxStock: v })} className="ml-auto" /></TableCell>
-                            <TableCell className="text-right font-mono text-xs text-emerald-600">{fmt(ready(r))}</TableCell>
-                            <TableCell className="text-right font-mono text-xs font-semibold">{fmt(r.netBoxes)}</TableCell>
-                            <TableCell className="text-right font-mono text-xs">{r.surplusBoxes ? fmt(r.surplusBoxes) : '—'}</TableCell>
-                            <TableCell className="text-right font-mono text-xs">{kg(r.netKg)}</TableCell>
-                        </TableRow>
-                    ))}
-                </TableBody>
-                {result.rows.length > 0 && (
-                    <TableFooter>
-                        <TableRow className="font-semibold">
-                            <TableCell colSpan={2}>Total, all {result.rows.length} products</TableCell>
                             <TableCell className="text-right font-mono text-xs">{fmt(t.total)}</TableCell>
                             <TableCell className="text-right font-mono text-xs">{fmt(t.boxStock)}</TableCell>
                             <TableCell className="text-right font-mono text-xs">{fmt(result.rows.reduce((s, r) => s + ready(r), 0))}</TableCell>
                             <TableCell className="text-right font-mono text-xs">{fmt(t.netBoxes)}</TableCell>
-                            <TableCell className="text-right font-mono text-xs">{fmt(result.rows.reduce((s, r) => s + r.surplusBoxes, 0))}</TableCell>
                             <TableCell className="text-right font-mono text-xs">{kg(t.netKg)}</TableCell>
+                            <TableCell />
                         </TableRow>
                     </TableFooter>
                 )}
@@ -201,6 +272,7 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
 }) {
     const t = result.totals;
     const shortages = result.papers.filter(p => p.needKg > 0).length;
+    const incomplete = result.papers.filter(p => p.requiredKg > 0 && (p.paperType === UNSPECIFIED || p.reelInch <= 0));
     return (
         <div className="space-y-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -210,10 +282,15 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
                 </p>
                 {canCreatePo && (
                     <Button onClick={onConvert} disabled={result.papers.length === 0 || dirty} title={dirty ? 'Save the sheet first' : undefined} className="shrink-0">
-                        <ShoppingCart className="mr-2 h-4 w-4" />Convert to purchase order{shortages ? ` (${shortages})` : ''}
+                        <ShoppingCart className="mr-2 h-4 w-4" />Order paper{shortages ? ` (${shortages})` : ''}
                     </Button>
                 )}
             </div>
+            {incomplete.length > 0 && (
+                <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                    {incomplete.length} line(s) are counted but incomplete (paper not chosen or reel unknown). Choose the paper on the Orders &amp; stock tab so they can be ordered.
+                </p>
+            )}
             <div className={TABLE_BOX}>
                 <Table className="min-w-[900px]">
                     <TableHeader>
@@ -230,20 +307,23 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
                     <TableBody>
                         {result.papers.length === 0 && <Empty cols={7} text="Add products with orders first." />}
                         {result.papers.map(line => {
-                            const material = findRawMaterial(line, rawMaterials);
+                            const unknown = line.paperType === UNSPECIFIED || line.reelInch <= 0;
+                            const material = unknown ? undefined : findRawMaterial(line, rawMaterials);
                             return (
-                                <TableRow key={line.key} className={cn(line.requiredKg === 0 && 'opacity-50')}>
+                                <TableRow key={line.key} className={cn(line.requiredKg === 0 && 'opacity-50', unknown && 'bg-amber-50/60 dark:bg-amber-950/20')}>
                                     <TableCell>
-                                        <div className="font-medium">{paperLabel(line)}</div>
-                                        {!material && line.needKg > 0 && (
-                                            <Link href="/raw-materials" className="text-[0.625rem] text-amber-600 underline">No raw material yet (can be created when converting to PO)</Link>
+                                        <div className={cn('font-medium', unknown && 'text-amber-700 dark:text-amber-400')}>{unknown && <AlertTriangle className="mr-1 inline h-3 w-3" />}{paperLabel(line)}</div>
+                                        {!unknown && !material && line.needKg > 0 && (
+                                            <div className="text-[0.625rem] text-amber-600">No raw material yet (can be created when ordering)</div>
                                         )}
                                     </TableCell>
-                                    <TableCell className="font-mono text-xs whitespace-nowrap">{formatInch(line.reelInch)} <span className="text-muted-foreground">({fmt(line.reelInch * 25.4)} mm)</span></TableCell>
+                                    <TableCell className="font-mono text-xs whitespace-nowrap">
+                                        {reelText(line.reelInch)} {line.reelInch > 0 && <span className="text-muted-foreground">({fmt(line.reelInch * 25.4)} mm)</span>}
+                                    </TableCell>
                                     <TableCell className="max-w-[260px] text-xs text-muted-foreground"><div className="line-clamp-2" title={line.usedIn.join(', ')}>{line.usedIn.join(', ') || '—'}</div></TableCell>
                                     <TableCell className="text-right font-mono text-xs">{kg(line.requiredKg)}</TableCell>
                                     <TableCell className="text-right">
-                                        <NumCell value={draft.paperStock[line.key]} step="0.01" disabled={!canEdit} onChange={v => onStock(line.key, v)} className="ml-auto" />
+                                        <NumCell value={draft.paperStock[line.key]} step="0.01" disabled={!canEdit || unknown} onChange={v => onStock(line.key, v)} className="ml-auto" />
                                     </TableCell>
                                     <TableCell className="text-right font-mono text-xs">{line.onOrderKg ? kg(line.onOrderKg) : '—'}</TableCell>
                                     <TableCell className={cn('text-right font-mono text-xs font-bold', line.needKg > 0 ? 'text-red-600' : 'text-emerald-600')}>

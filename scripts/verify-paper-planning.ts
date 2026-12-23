@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -140,7 +140,7 @@ check('month label', monthLabel('2083-01'), 'Baishakh 2083');
 
 // Start from another month.
 const src = { rows: [{ productId: 'A', pendingQty: 5, newQty: 6, boxStock: 7, reelInch: 24.5, weightKg: 1.2 }], paperStock: { k: 9 } };
-check('products only', startFrom(src, false), { rows: [{ productId: 'A', pendingQty: 0, newQty: 0, boxStock: 0, reelInch: 24.5, weightKg: 1.2 }], paperStock: {} });
+check('products only', startFrom(src, false), { rows: [{ productId: 'A', pendingQty: 0, newQty: 0, boxStock: 0, reelInch: 24.5, weightKg: 1.2, deckleMm: null, split1Pct: null }], paperStock: {} });
 check('with quantities', startFrom(src, true).rows[0].boxStock, 7);
 
 // Snapshot + compare.
@@ -158,6 +158,45 @@ check('created material name', created.name, 'Kraft Paper - 24.5 inch - 120 GSM 
 check('created material matches line', rawMaterialPaperKey(created), lineK.key);
 const lineV = { key: paperKey('VIRGIN', '', 150, 33), paperType: 'VIRGIN', bf: '', gsm: 150, reelInch: 33 };
 check('virgin material matches line', rawMaterialPaperKey(rawMaterialForLine(lineV)), lineV.key);
+
+// Box without Box Designer data: typed weight + deckle still count.
+const N = product('N', { dimension: '', ply: '3' }, { partyName: 'Acme' });
+const mN: RawMaterial[] = [
+    { id: 'k120', type: 'Kraft Paper', name: 'K120', size: '24.5', gsm: '120', bf: '18 BF', units: ['KG'], createdBy: '', createdAt: '', ownership: 'Both' },
+    { id: 'k150', type: 'Kraft Paper', name: 'K150', size: '24.5', gsm: '150', bf: '18 BF', units: ['KG'], createdBy: '', createdAt: '', ownership: 'Both' },
+    { id: 'k140w', type: 'Kraft Paper', name: 'K140', size: '16', gsm: '140', bf: '18 BF', units: ['KG'], createdBy: '', createdAt: '', ownership: 'Both' },
+];
+const n1 = computePlan({ rows: [{ productId: 'N', pendingQty: 100, newQty: 0, boxStock: 0, weightKg: 0.5, deckleMm: 622 }], paperStock: {} }, [N], {}, mN);
+check('manual: net kg', n1.rows[0].netKg, 50);
+check('manual: unchosen paper still listed', [n1.papers.length, n1.papers[0].paperType, n1.papers[0].reelInch, n1.papers[0].requiredKg], [1, 'UNSPECIFIED', 24.5, 50]);
+check('manual: total need', n1.totals.needKg, 50);
+const n2 = computePlan({ rows: [{ productId: 'N', pendingQty: 100, newQty: 0, boxStock: 0, weightKg: 0.5, paperPicks: { p1: 'k150', p2: 'k120' }, split1Pct: 60 }], paperStock: {} }, [N], {}, mN);
+check('manual two papers: 150 share', n2.papers.find(p => p.gsm === 150)!.requiredKg, 30);
+check('manual two papers: 120 share', n2.papers.find(p => p.gsm === 120)!.requiredKg, 20);
+check('manual two papers: reel from material', n2.papers[0].reelInch, 24.5);
+const n3 = computePlan({ rows: [{ productId: 'N', pendingQty: 100, newQty: 0, boxStock: 0 }], paperStock: {} }, [N], {}, mN);
+check('no weight: not in paper table, but warned', [n3.papers.length, n3.rows[0].paper!.warnings.some(w => w.includes('Enter the weight'))], [0, true]);
+
+// Box Designer product with a raw material picked for the liner paper.
+const pick = computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0, paperPicks: { 'KRAFT|18 BF|150': 'k140w' } }], paperStock: {} }, [A], {}, mN);
+const picked = pick.papers.find(p => p.gsm === 140)!;
+check('pick: reel from material', picked.reelInch, 16);
+check('pick: weight scaled by gsm 140/150', picked.requiredKg, 100 * linerKg * 140 / 150);
+check('pick: flute stays auto', pick.papers.find(p => p.gsm === 120)!.reelInch, 15);
+check('manual deckle changes auto reel', computePlan({ rows: [{ productId: 'A', pendingQty: 1, newQty: 0, boxStock: 0, deckleMm: 700 }], paperStock: {} }, [A]).papers[0].reelInch, 28);
+
+// Saved defaults on the product.
+const S = product('S', { dimension: '' }, { planning: { deckleMm: 622, weightKg: 0.4, paperPicks: { p1: 'k150' } } });
+const sv = computePlan({ rows: [{ productId: 'S', pendingQty: 10, newQty: 0, boxStock: 0 }], paperStock: {} }, [S], {}, mN);
+check('saved weight used', sv.rows[0].netKg, 4);
+check('saved pick used', [sv.papers[0].gsm, sv.papers[0].reelInch], [150, 24.5]);
+check('fromSaved flags', sv.rows[0].eff!.fromSaved, { deckle: true, weight: true, picks: ['p1'], split: false });
+const own = computePlan({ rows: [{ productId: 'S', pendingQty: 10, newQty: 0, boxStock: 0, weightKg: 0.5, paperPicks: { p1: '' } }], paperStock: {} }, [S], {}, mN);
+check('row weight beats saved', own.rows[0].netKg, 5);
+check('explicit auto beats saved pick', own.papers[0].paperType, 'UNSPECIFIED');
+check('defaults to save: new weight', defaultsToSave({ productId: 'S', pendingQty: 0, newQty: 0, boxStock: 0, weightKg: 0.5 }, S), { deckleMm: 622, weightKg: 0.5, paperPicks: { p1: 'k150' } });
+check('defaults unchanged -> null', defaultsToSave({ productId: 'S', pendingQty: 0, newQty: 0, boxStock: 0, weightKg: 0.4 }, S), null);
+check('auto pick removes saved pick', defaultsToSave({ productId: 'S', pendingQty: 0, newQty: 0, boxStock: 0, paperPicks: { p1: '' } }, S)!.paperPicks, {});
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
