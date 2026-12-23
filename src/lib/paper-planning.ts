@@ -358,3 +358,42 @@ export const findRawMaterial = (line: Pick<PaperLine, 'key'>, materials: RawMate
     materials.find(m => rawMaterialPaperKey(m) === line.key);
 
 export const formatInch = (inch: number) => `${Number(inch.toFixed(2))}"`;
+
+// --- Order status report (shared with customers) ----------------------------
+
+export interface OrderStatusRow {
+    productName: string;
+    size: string;
+    ply: string;
+    orderQty: number;
+    readyQty: number;
+    inProgressQty: number;
+    status: 'Ready to dispatch' | 'Partly ready' | 'In production';
+}
+
+export const NO_CUSTOMER = 'No customer set';
+
+/** Customer of a product, as set on the product (its party). */
+export const customerOf = (p?: Product) => (p?.partyName || '').trim() || NO_CUSTOMER;
+
+/**
+ * What a customer may see: their orders, how many boxes are ready, how many
+ * are still being made. Ready = boxes in stock up to the order quantity;
+ * nothing about weights, paper or costs.
+ */
+export const orderStatusRows = (result: PlanResult, customer: string | null): OrderStatusRow[] =>
+    result.rows
+        .filter(r => r.product && r.totalQty > 0 && (customer === null || customerOf(r.product) === customer))
+        .map(r => {
+            const ready = Math.min(Math.max(0, num(r.input.boxStock)), r.totalQty);
+            const inProgress = r.totalQty - ready;
+            return {
+                productName: r.product!.name,
+                size: r.product!.specification?.dimension ? `${r.product!.specification.dimension} mm` : '',
+                ply: r.product!.specification?.ply || '',
+                orderQty: r.totalQty,
+                readyQty: ready,
+                inProgressQty: inProgress,
+                status: inProgress === 0 ? 'Ready to dispatch' : ready > 0 ? 'Partly ready' : 'In production',
+            };
+        });

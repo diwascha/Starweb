@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -116,6 +116,21 @@ const po = (status: any, qty: string, unit: string, isDraft = false) => ({
 const open = openOrderKg([po('Ordered', '500', 'KG'), po('Shipped', '1', 'Ton'), po('Delivered', '900', 'KG'), po('Ordered', '5', 'Reel'), po('Draft', '700', 'KG', true)], mats);
 check('open PO kg (ordered + shipped only)', open.kg[paperKey('KRAFT', '18 BF', 150, 15)], 1500);
 check('non-weight lines counted', open.skippedLines, 1);
+
+// Order status report.
+const P1 = product('P1', { dimension: '300x200x150', topGsm: '150', flute1Gsm: '120', bottomGsm: '150' }, { partyName: 'Acme' });
+const P2 = product('P2', { dimension: '300x200x150', topGsm: '150', flute1Gsm: '120', bottomGsm: '150' }, { partyName: 'Acme' });
+const P3 = product('P3', { dimension: '300x200x150', topGsm: '150', flute1Gsm: '120', bottomGsm: '150' }, { partyName: 'Other' });
+const st = computePlan({ rows: [
+    { productId: 'P1', pendingQty: 100, newQty: 50, boxStock: 400 },  // all ready
+    { productId: 'P2', pendingQty: 100, newQty: 0, boxStock: 30 },    // partly
+    { productId: 'P3', pendingQty: 10, newQty: 0, boxStock: 0 },      // in production
+] , paperStock: {} }, [P1, P2, P3]);
+const acme = orderStatusRows(st, 'Acme');
+check('acme rows only', acme.map(r => r.productName), ['P1', 'P2']);
+check('ready capped at order', [acme[0].readyQty, acme[0].inProgressQty, acme[0].status], [150, 0, 'Ready to dispatch']);
+check('partly ready', [acme[1].readyQty, acme[1].inProgressQty, acme[1].status], [30, 70, 'Partly ready']);
+check('all customers', orderStatusRows(st, null).map(r => r.status), ['Ready to dispatch', 'Partly ready', 'In production']);
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

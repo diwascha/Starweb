@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertTriangle, Check, Info, ChevronsUpDown, Loader2, Plus, Save, ShoppingCart, Trash2, Undo2 } from 'lucide-react';
+import { AlertTriangle, Check, FileText, Info, ChevronsUpDown, Loader2, Plus, Save, ShoppingCart, Trash2, Undo2 } from 'lucide-react';
 import type { Product, PurchaseOrder, PurchaseOrderItem, RawMaterial } from '@/lib/types';
 import { onProductsUpdate } from '@/services/product-service';
 import { onRawMaterialsUpdate } from '@/services/raw-material-service';
@@ -25,6 +25,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { useOwnershipScope } from '@/hooks/use-ownership-scope';
 import { cn } from '@/lib/utils';
+import { OrderStatusReport } from './_components/order-status-report';
 
 const EMPTY: PaperPlan = { rows: [], paperStock: {} };
 
@@ -63,6 +64,7 @@ export default function PaperPlanningPage() {
     const [saved, setSaved] = useState<PaperPlan | null>(null);
     const [draft, setDraft] = useState<PaperPlan>(EMPTY);
     const [pickerOpen, setPickerOpen] = useState(false);
+    const [reportOpen, setReportOpen] = useState(false);
 
     const canEdit = hasPermission('purchaseOrders', 'edit');
     const canCreatePo = hasPermission('purchaseOrders', 'create');
@@ -177,7 +179,11 @@ export default function PaperPlanningPage() {
                         </p>
                     )}
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                    <Button variant="outline" onClick={() => setReportOpen(true)} disabled={dirty || result.totals.total === 0}
+                        title={dirty ? 'Save the sheet first' : 'Ready-to-dispatch / in-progress report to share with customers'}>
+                        <FileText className="mr-2 h-4 w-4" />Order status report
+                    </Button>
                     {dirty && (
                         <Button variant="outline" onClick={() => setDraft(saved)}><Undo2 className="mr-2 h-4 w-4" />Discard</Button>
                     )}
@@ -409,6 +415,7 @@ export default function PaperPlanningPage() {
                     </Table>
                 </CardContent>
             </Card>
+            <OrderStatusReport open={reportOpen} onOpenChange={setReportOpen} result={result} />
         </div>
         </TooltipProvider>
     );
