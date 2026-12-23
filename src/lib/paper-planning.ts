@@ -1,0 +1,340 @@
+/**
+ * Paper planning: turn customer order quantities into kilograms of paper to
+ * buy, reel by reel.
+ *
+ * Per product (one row of the planning sheet):
+ *
+ *     total boxes  = pending order + new order
+ *     net boxes    = max(0, total - boxes already in stock)
+ *     net kg       = net boxes x gross kg per box
+ *
+ * Gross kg per box comes from the Box Designer data through the same costing
+ * engine the quotations use (sheet size, every layer's GSM, flute take-up)
+ * and INCLUDES the product's wastage %.
+ *
+ * Each box is split into its papers. A 3-ply 150/120/150 box needs two
+ * different papers (150 gsm liners, 120 gsm flute), all on the reel width
+ * of the box's deckle. Those are summed per paper across every product:
+ *
+ *     paper key    = material + BF + GSM + reel width
+ *     need to buy  = max(0, required - paper in stock - paper already ordered)
+ *
+ * A product with more boxes in stock than on order contributes 0, never a
+ * negative: spare boxes of one product don't reduce the paper another
+ * product needs.
+ */
+
+import type { Product, PurchaseOrder, RawMaterial } from './types';
+import { calculateLayers, deriveLayers, resolveGeometry } from './box-engine';
+import type { RateContext } from './box-engine';
+import { normalizeBF } from './utils';
+
+/** One row as the user enters it. */
+export interface PlanRowInput {
+    productId: string;
+    pendingQty: number;
+    newQty: number;
+    boxStock: number;
+    /** Reel width in inches typed by the user; null/undefined = automatic. */
+    reelInch?: number | null;
+}
+
+/** The saved working sheet. */
+export interface PaperPlan {
+    rows: PlanRowInput[];
+    /** Paper in stock, kg, keyed by paper key. */
+    paperStock: Record<string, number>;
+    updatedAt?: string;
+    updatedBy?: string;
+}
+
+/** One paper a single box needs. */
+export interface PaperNeed {
+    key: string;
+    paperType: string;
+    bf: string;
+    gsm: number;
+    reelInch: number;
+    /** Gross kg of this paper in ONE box (accessories included). */
+    kgPerBox: number;
+    /** Box or accessory name, for the "used in" trail. */
+    part: string;
+}
+
+export interface ProductPaper {
+    /** Gross kg per box, wastage included, accessories included. */
+    boxKg: number;
+    deckleMm: number;
+    sheetLengthMm: number;
+    autoReelInch: number;
+    reelInch: number;
+    wastagePercent: number;
+    needs: PaperNeed[];
+    warnings: string[];
+}
+
+const MM_PER_INCH = 25.4;
+
+/** sessionStorage key the New PO form reads once to start with these lines. */
+export const PO_PREFILL_KEY = 'po-prefill';
+
+/** Paper weights don't depend on rates; the engine just needs a shape. */
+const NO_RATES: RateContext = {
+    kraftByBf: {}, virgin: 0, other: {}, conversion: 0, transport: 0, transportType: 'Per Consignment',
+};
+
+const num = (v: unknown): number => {
+    const n = parseFloat(String(v ?? ''));
+    return isNaN(n) ? 0 : n;
+};
+
+/** Deckle in mm to the reel width bought: up to the next half inch. */
+export const reelInchFor = (deckleMm: number): number =>
+    deckleMm > 0 ? Math.ceil((deckleMm / MM_PER_INCH) * 2 - 1e-9) / 2 : 0;
+
+export const paperKey = (paperType: string, bf: string, gsm: number, reelInch: number): string =>
+    `${(paperType || '').toUpperCase()}|${bf}|${gsm}|${reelInch}`;
+
+const MATERIAL_NAMES: Record<string, string> = { KRAFT: 'Kraft', VIRGIN: 'Virgin' };
+
+export const paperLabel = (n: { paperType: string; bf: string; gsm: number }): string => {
+    const name = MATERIAL_NAMES[n.paperType] || n.paperType || 'Paper';
+    return [name, n.bf, `${n.gsm} gsm`].filter(Boolean).join(' · ');
+};
+
+/** BF is a kraft grade; other papers are matched without it. */
+const bfFor = (paperType: string, bf: unknown): string =>
+    (paperType || '').toUpperCase() === 'KRAFT' ? normalizeBF(bf) : '';
+
+/** The costing item for one product, exactly as the Costing Dashboard builds it. */
+export const productToCostItem = (product: Product): Record<string, unknown> => {
+    const spec = (product.specification || {}) as Record<string, string | undefined>;
+    const [l, b, h] = String(spec.dimension || '').split('x');
+    return {
+        l: l || '', b: b || '', h: h || '',
+        noOfPcs: '1',
+        ply: spec.ply || '3',
+        fluteType: 'B',
+        paperType: spec.paperType || 'KRAFT',
+        paperBf: spec.paperBf || '18 BF',
+        paperShade: spec.paperShade || 'NS',
+        boxType: spec.boxType || 'RSC',
+        topGsm: spec.topGsm || '120',
+        flute1Gsm: spec.flute1Gsm || '100',
+        middleGsm: spec.middleGsm || '',
+        flute2Gsm: spec.flute2Gsm || '',
+        liner2Gsm: spec.liner2Gsm || '',
+        flute3Gsm: spec.flute3Gsm || '',
+        liner3Gsm: spec.liner3Gsm || '',
+        flute4Gsm: spec.flute4Gsm || '',
+        bottomGsm: spec.bottomGsm || '120',
+        liner4Gsm: spec.liner4Gsm || '',
+        wastagePercent: spec.wastagePercent || '3.5',
+        ...(product.layers?.length ? { layers: product.layers } : {}),
+    };
+};
+
+/** Papers of one costing item (box or accessory), gross kg for `pcs` pieces. */
+const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: number | null) => {
+    const geometry = resolveGeometry(item);
+    const wastage = num(item.wastagePercent);
+    const autoReel = reelInchFor(geometry.sheetSizeL);
+    const reel = reelOverride && reelOverride > 0 ? reelOverride : autoReel;
+    const needs: PaperNeed[] = [];
+    if (geometry.sheetArea > 0) {
+        calculateLayers(deriveLayers(item), geometry, wastage, NO_RATES).forEach(l => {
+            if (l.gsm <= 0) return;
+            const paperType = (l.paperType || '').toUpperCase();
+            const bf = bfFor(paperType, l.bf);
+            const kg = l.weightGross / 1000;
+            const key = paperKey(paperType, bf, l.gsm, reel);
+            const same = needs.find(n => n.key === key);
+            if (same) same.kgPerBox += kg;
+            else needs.push({ key, paperType, bf, gsm: l.gsm, reelInch: reel, kgPerBox: kg, part });
+        });
+    }
+    return { geometry, wastage, autoReel, reel, needs };
+};
+
+/** Everything one product box needs, accessories (pieces per box) included. */
+export const analyzeProductPaper = (product: Product, reelOverride?: number | null): ProductPaper => {
+    const warnings: string[] = [];
+    const main = itemNeeds(productToCostItem(product), product.name, reelOverride ?? null);
+    if (main.geometry.sheetArea <= 0) warnings.push('No box size (L x B x H) on this product.');
+    else if (main.needs.length === 0) warnings.push('No paper GSM on this product.');
+
+    const needs = [...main.needs];
+    (product.accessories || []).forEach(acc => {
+        const a = itemNeeds(acc as unknown as Record<string, unknown>, acc.name || 'Accessory', null);
+        if (a.geometry.sheetArea <= 0) {
+            warnings.push(`Accessory "${acc.name || 'unnamed'}" has no size and is left out.`);
+            return;
+        }
+        a.needs.forEach(n => {
+            const same = needs.find(x => x.key === n.key);
+            if (same) same.kgPerBox += n.kgPerBox;
+            else needs.push(n);
+        });
+    });
+
+    return {
+        boxKg: needs.reduce((s, n) => s + n.kgPerBox, 0),
+        deckleMm: main.geometry.sheetSizeL,
+        sheetLengthMm: main.geometry.sheetSizeB,
+        autoReelInch: main.autoReel,
+        reelInch: main.reel,
+        wastagePercent: main.wastage,
+        needs,
+        warnings,
+    };
+};
+
+export interface PlanRowResult {
+    input: PlanRowInput;
+    product?: Product;
+    paper?: ProductPaper;
+    totalQty: number;
+    netBoxes: number;
+    /** Boxes in stock beyond what's on order (shown, never subtracted elsewhere). */
+    surplusBoxes: number;
+    netKg: number;
+}
+
+export interface PaperLine {
+    key: string;
+    paperType: string;
+    bf: string;
+    gsm: number;
+    reelInch: number;
+    requiredKg: number;
+    stockKg: number;
+    onOrderKg: number;
+    needKg: number;
+    usedIn: string[];
+}
+
+export interface PlanResult {
+    rows: PlanRowResult[];
+    papers: PaperLine[];
+    totals: {
+        pending: number; newQty: number; total: number; boxStock: number;
+        netBoxes: number; netKg: number;
+        requiredKg: number; stockKg: number; onOrderKg: number; needKg: number;
+    };
+}
+
+export const computePlan = (
+    plan: PaperPlan,
+    products: Product[],
+    onOrderKg: Record<string, number> = {},
+): PlanResult => {
+    const byId = new Map(products.map(p => [p.id, p]));
+    const lines = new Map<string, PaperLine>();
+
+    const rows: PlanRowResult[] = plan.rows.map(input => {
+        const product = byId.get(input.productId);
+        const pending = Math.max(0, num(input.pendingQty));
+        const fresh = Math.max(0, num(input.newQty));
+        const stock = Math.max(0, num(input.boxStock));
+        const totalQty = pending + fresh;
+        const netBoxes = Math.max(0, totalQty - stock);
+        const surplusBoxes = Math.max(0, stock - totalQty);
+        if (!product) return { input, totalQty, netBoxes, surplusBoxes, netKg: 0 };
+
+        const paper = analyzeProductPaper(product, input.reelInch);
+        paper.needs.forEach(n => {
+            let line = lines.get(n.key);
+            if (!line) {
+                line = {
+                    key: n.key, paperType: n.paperType, bf: n.bf, gsm: n.gsm, reelInch: n.reelInch,
+                    requiredKg: 0, stockKg: 0, onOrderKg: 0, needKg: 0, usedIn: [],
+                };
+                lines.set(n.key, line);
+            }
+            line.requiredKg += netBoxes * n.kgPerBox;
+            const name = n.part === product.name ? product.name : `${product.name} (${n.part})`;
+            if (netBoxes > 0 && !line.usedIn.includes(name)) line.usedIn.push(name);
+        });
+        return { input, product, paper, totalQty, netBoxes, surplusBoxes, netKg: netBoxes * paper.boxKg };
+    });
+
+    const papers = Array.from(lines.values())
+        .map(line => {
+            const stockKg = Math.max(0, num(plan.paperStock?.[line.key]));
+            const ordered = Math.max(0, num(onOrderKg[line.key]));
+            return {
+                ...line,
+                stockKg,
+                onOrderKg: ordered,
+                needKg: Math.max(0, line.requiredKg - stockKg - ordered),
+            };
+        })
+        .sort((a, b) => a.reelInch - b.reelInch || a.gsm - b.gsm || a.key.localeCompare(b.key));
+
+    const sum = <T,>(list: T[], f: (x: T) => number) => list.reduce((s, x) => s + f(x), 0);
+    return {
+        rows,
+        papers,
+        totals: {
+            pending: sum(rows, r => Math.max(0, num(r.input.pendingQty))),
+            newQty: sum(rows, r => Math.max(0, num(r.input.newQty))),
+            total: sum(rows, r => r.totalQty),
+            boxStock: sum(rows, r => Math.max(0, num(r.input.boxStock))),
+            netBoxes: sum(rows, r => r.netBoxes),
+            netKg: sum(rows, r => r.netKg),
+            requiredKg: sum(papers, p => p.requiredKg),
+            stockKg: sum(papers, p => p.stockKg),
+            onOrderKg: sum(papers, p => p.onOrderKg),
+            needKg: sum(papers, p => p.needKg),
+        },
+    };
+};
+
+// --- Raw materials and purchase orders --------------------------------------
+
+const RAW_TYPE_TO_PAPER: Record<string, string> = { 'kraft paper': 'KRAFT', 'virgin paper': 'VIRGIN' };
+
+/** Paper key of a raw material record, or null when it isn't a paper reel. */
+export const rawMaterialPaperKey = (m: Pick<RawMaterial, 'type' | 'size' | 'gsm' | 'bf'>): string | null => {
+    const paperType = RAW_TYPE_TO_PAPER[(m.type || '').trim().toLowerCase()];
+    const reel = num(m.size);
+    const gsm = num(m.gsm);
+    if (!paperType || reel <= 0 || gsm <= 0) return null;
+    return paperKey(paperType, bfFor(paperType, m.bf), gsm, reel);
+};
+
+/** kg in one PO line, or null for a unit that isn't a weight. */
+export const lineKg = (quantity: unknown, unit: string): number | null => {
+    const u = (unit || '').trim().toLowerCase().replace(/\.$/, '');
+    const q = num(quantity);
+    if (['kg', 'kgs', 'kilogram', 'kilograms'].includes(u)) return q;
+    if (['ton', 'tons', 'tonne', 'tonnes', 'mt'].includes(u)) return q * 1000;
+    return null;
+};
+
+/** Statuses where the paper is ordered but not yet received. */
+export const OPEN_PO_STATUSES = ['Ordered', 'Amended', 'Shipped'];
+
+/** Paper already ordered and not yet delivered, kg per paper key. */
+export const openOrderKg = (orders: PurchaseOrder[], materials: RawMaterial[]) => {
+    const byId = new Map(materials.map(m => [m.id, m]));
+    const kg: Record<string, number> = {};
+    let skippedLines = 0;
+    orders
+        .filter(po => !po.isDraft && OPEN_PO_STATUSES.includes(po.status))
+        .forEach(po => (po.items || []).forEach(item => {
+            const material = byId.get(item.rawMaterialId);
+            const key = rawMaterialPaperKey(material || { type: item.rawMaterialType, size: item.size, gsm: item.gsm, bf: item.bf });
+            if (!key) return;
+            const k = lineKg(item.quantity, item.unit);
+            if (k === null) { skippedLines += 1; return; }
+            kg[key] = (kg[key] || 0) + k;
+        }));
+    return { kg, skippedLines };
+};
+
+/** The raw material record that buys this paper, if one exists. */
+export const findRawMaterial = (line: Pick<PaperLine, 'key'>, materials: RawMaterial[]) =>
+    materials.find(m => rawMaterialPaperKey(m) === line.key);
+
+export const formatInch = (inch: number) => `${Number(inch.toFixed(2))}"`;

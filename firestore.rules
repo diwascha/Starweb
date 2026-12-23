@@ -120,6 +120,7 @@ service cloud.firestore {
         'crm_interactions': 'crm', 'costReports': 'crm',
         // Purchase orders
         'purchaseOrders': 'purchaseOrders', 'rawMaterials': 'purchaseOrders',
+        'paperPlanning': 'purchaseOrders',
         // Reports
         'reports': 'reports',
         // The GSM calculator lives at /reports/gsm-calculator, under Test

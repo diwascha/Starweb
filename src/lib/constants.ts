@@ -9,6 +9,7 @@ export const COLLECTIONS = {
   PURCHASE_ORDERS: 'purchaseOrders',
   NUMBER_COUNTERS: 'numberCounters',
   RAW_MATERIALS: 'rawMaterials',
+  PAPER_PLANNING: 'paperPlanning',
   EMPLOYEES: 'employees',
   ATTENDANCE: 'attendance',
   PAYROLL: 'payroll',

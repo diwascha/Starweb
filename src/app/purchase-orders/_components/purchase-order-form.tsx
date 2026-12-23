@@ -28,6 +28,7 @@ import { onRawMaterialsUpdate, addRawMaterial, renameCategory, deleteCategory } 
 import { onPurchaseOrdersUpdate, addPurchaseOrder, updatePurchaseOrder } from '@/services/purchase-order-service';
 import { onUomsUpdate, addUom } from '@/services/uom-service';
 import { activeUnitsFor, managedUnits, sumQuantitiesByUnit } from '@/lib/units';
+import { PO_PREFILL_KEY } from '@/lib/paper-planning';
 import { Badge } from '@/components/ui/badge';
 import { onPartiesUpdate, addParty, updateParty } from '@/services/party-service';
 import { Separator } from '@/components/ui/separator';
@@ -204,6 +205,30 @@ export function PurchaseOrderForm({ poToEdit }: PurchaseOrderFormProps) {
       form.reset(defaultValues);
     }
   }, [poToEdit?.id, form, defaultValues]);
+
+  // Paper Planning > "Create PO for shortages" hands its lines over here.
+  // Read once and removed, so a later New PO starts empty again.
+  useEffect(() => {
+    if (poToEdit) return;
+    let raw: string | null = null;
+    try {
+      raw = sessionStorage.getItem(PO_PREFILL_KEY);
+      sessionStorage.removeItem(PO_PREFILL_KEY);
+    } catch { /* storage blocked */ }
+    if (!raw) return;
+    try {
+      const items = JSON.parse(raw)?.items;
+      if (Array.isArray(items) && items.length) {
+        form.setValue('items', (items as Record<string, unknown>[]).map(i => ({
+          rawMaterialId: String(i.rawMaterialId || ''), rawMaterialName: String(i.rawMaterialName || ''),
+          rawMaterialType: String(i.rawMaterialType || ''), size: String(i.size || ''), gsm: String(i.gsm || ''),
+          bf: String(i.bf || ''), quantity: String(i.quantity || ''), unit: String(i.unit || ''),
+        })));
+        toast({ title: `${items.length} paper line(s) added from Paper Planning`, description: 'Choose the supplier and check the quantities before saving.' });
+      }
+    } catch { /* ignore a malformed hand-over */ }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const companies = useMemo(() => {
     return parties

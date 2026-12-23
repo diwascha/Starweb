@@ -1,0 +1,114 @@
+/**
+ * Checks for the paper planning maths against hand calculations.
+ *
+ * Run with:  npx tsx scripts/verify-paper-planning.ts
+ */
+
+import {
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey,
+} from '../src/lib/paper-planning';
+import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
+
+let passed = 0;
+let failed = 0;
+const check = (label: string, actual: any, expected: any, eps = 1e-6) => {
+    const ok = typeof expected === 'number' ? Math.abs(actual - expected) <= eps : JSON.stringify(actual) === JSON.stringify(expected);
+    if (ok) passed++; else { failed++; console.error(`FAIL ${label}: got ${JSON.stringify(actual)}, expected ${JSON.stringify(expected)}`); }
+};
+
+const product = (id: string, spec: Record<string, string>, extra: Partial<Product> = {}): Product => ({
+    id, name: id, specification: spec as any, createdBy: 't', createdAt: '', ...extra,
+} as Product);
+
+// 300 x 200 x 150, 3 ply 150/120/150 kraft 18 BF, B flute, 3.5 % wastage.
+// Sheet: deckle = 200 + 150 + 20 = 370 mm, length = 600 + 400 + 62 = 1062 mm.
+const A = product('A', {
+    dimension: '300x200x150', ply: '3', paperType: 'KRAFT', paperBf: '18 BF',
+    topGsm: '150', flute1Gsm: '120', bottomGsm: '150', wastagePercent: '3.5',
+});
+const area = 0.370 * 1.062;
+const linerKg = area * 150 * 2 * 1.035 / 1000;      // two 150 gsm liners
+const fluteKg = area * 120 * 1.35 * 1.035 / 1000;   // B flute take-up 1.35
+
+const pa = analyzeProductPaper(A);
+check('deckle mm', pa.deckleMm, 370);
+check('sheet length mm', pa.sheetLengthMm, 1062);
+check('auto reel 370mm -> 15"', pa.reelInch, 15);   // 14.57" up to the next half inch
+check('paper count', pa.needs.length, 2);
+check('liner kg/box', pa.needs.find(n => n.gsm === 150)!.kgPerBox, linerKg);
+check('flute kg/box', pa.needs.find(n => n.gsm === 120)!.kgPerBox, fluteKg);
+check('box kg', pa.boxKg, linerKg + fluteKg);
+
+check('reel 622.3mm = 24.5"', reelInchFor(622.3), 24.5);
+check('reel 622.4mm -> 25"', reelInchFor(622.4), 25);
+
+// Override the reel.
+check('reel override', analyzeProductPaper(A, 24.5).needs[0].reelInch, 24.5);
+
+// Product B shares the 150 gsm liner on the same reel when overridden to 15".
+const B = product('B', {
+    dimension: '250x200x150', ply: '3', paperType: 'KRAFT', paperBf: '18 BF',
+    topGsm: '150', flute1Gsm: '100', bottomGsm: '150', wastagePercent: '0',
+});
+const pb = analyzeProductPaper(B, 15);
+const bLiner = pb.needs.find(n => n.gsm === 150)!.kgPerBox;
+
+const result = computePlan({
+    rows: [
+        { productId: 'A', pendingQty: 1000, newQty: 500, boxStock: 300 },   // net 1200
+        { productId: 'B', pendingQty: 0, newQty: 100, boxStock: 400, reelInch: 15 }, // surplus 300, net 0
+    ],
+    paperStock: { [paperKey('KRAFT', '18 BF', 150, 15)]: 100 },
+}, [A, B], { [paperKey('KRAFT', '18 BF', 120, 15)]: 50 });
+
+check('row A net', result.rows[0].netBoxes, 1200);
+check('row B net never negative', result.rows[1].netBoxes, 0);
+check('row B surplus', result.rows[1].surplusBoxes, 300);
+check('row A net kg', result.rows[0].netKg, 1200 * (linerKg + fluteKg));
+const liner = result.papers.find(p => p.gsm === 150)!;
+const flute = result.papers.find(p => p.gsm === 120)!;
+check('liner required (B adds nothing)', liner.requiredKg, 1200 * linerKg);
+check('liner need = required - stock', liner.needKg, 1200 * linerKg - 100);
+check('flute need = required - on order', flute.needKg, 1200 * fluteKg - 50);
+check('B unused paper 100gsm required 0', result.papers.find(p => p.gsm === 100)!.requiredKg, 0);
+check('liner used in', liner.usedIn, ['A']);
+check('total net kg', result.totals.netKg, 1200 * (linerKg + fluteKg));
+check('unused bLiner sanity', bLiner > 0, true);
+
+// Stock bigger than requirement: need stops at 0.
+const over = computePlan({ rows: [{ productId: 'A', pendingQty: 10, newQty: 0, boxStock: 0 }], paperStock: { [liner.key]: 1e6 } }, [A]);
+check('need never negative', over.papers.find(p => p.gsm === 150)!.needKg, 0);
+
+// Accessory: 2 partitions per box, 200 x 150 pad, 3 ply 120/100/120, no wastage.
+const C = product('C', { dimension: '300x200x150', ply: '3', topGsm: '150', flute1Gsm: '120', bottomGsm: '150', wastagePercent: '0' }, {
+    accessories: [{
+        id: 'p', name: 'Partition', l: '200', b: '150', h: '', noOfPcs: '2', ply: '3', fluteType: 'B', paperType: 'KRAFT',
+        paperBf: '18 BF', paperShade: 'NS', boxType: 'RSC', topGsm: '120', flute1Gsm: '100', middleGsm: '', flute2Gsm: '',
+        bottomGsm: '120', liner2Gsm: '', flute3Gsm: '', liner3Gsm: '', flute4Gsm: '', liner4Gsm: '', wastagePercent: '0',
+    }],
+});
+const pc = analyzeProductPaper(C);
+const padArea = 0.2 * 0.15;
+const accKg = 2 * padArea * (120 * 2 + 100 * 1.35) / 1000;
+const boxKgC = area * (150 * 2 + 120 * 1.35) / 1000;
+check('box + 2 partitions kg', pc.boxKg, boxKgC + accKg);
+check('partition reel = 200mm -> 8"', pc.needs.find(n => n.part === 'Partition')!.reelInch, 8);
+
+// Open purchase orders.
+const mats: RawMaterial[] = [
+    { id: 'm1', type: 'Kraft Paper', name: '', size: '15', gsm: '150', bf: '18', units: ['KG'], createdBy: '', createdAt: '', ownership: '' },
+    { id: 'm2', type: 'Gum', name: '', size: '', gsm: '', bf: '', units: ['KG'], createdBy: '', createdAt: '', ownership: '' },
+];
+check('raw material key', rawMaterialPaperKey(mats[0]), paperKey('KRAFT', '18 BF', 150, 15));
+check('gum is not paper', rawMaterialPaperKey(mats[1]), null);
+check('ton -> kg', lineKg('1.5', 'TON'), 1500);
+check('reels not weight', lineKg('3', 'Reel'), null);
+const po = (status: any, qty: string, unit: string, isDraft = false) => ({
+    id: status, status, isDraft, items: [{ rawMaterialId: 'm1', rawMaterialName: '', rawMaterialType: 'Kraft Paper', size: '15', gsm: '150', bf: '18 BF', quantity: qty, unit }],
+} as unknown as PurchaseOrder);
+const open = openOrderKg([po('Ordered', '500', 'KG'), po('Shipped', '1', 'Ton'), po('Delivered', '900', 'KG'), po('Ordered', '5', 'Reel'), po('Draft', '700', 'KG', true)], mats);
+check('open PO kg (ordered + shipped only)', open.kg[paperKey('KRAFT', '18 BF', 150, 15)], 1500);
+check('non-weight lines counted', open.skippedLines, 1);
+
+console.log(`${passed} passed, ${failed} failed`);
+if (failed) process.exit(1);

@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 import Link from 'next/link';
-import { ShoppingCart, Wrench } from 'lucide-react';
+import { ShoppingCart, Wrench, ClipboardList } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import PurchaseOrderDashboardClient from './_components/purchase-order-dashboard-client';
@@ -12,6 +12,14 @@ const poModules = [
         description: 'Create, view, and manage all purchase orders.',
         href: '/purchase-orders/list',
         icon: ShoppingCart,
+        permission: 'purchaseOrders' as const,
+        action: 'view' as const,
+    },
+    {
+        name: 'Paper Planning',
+        description: 'Turn customer orders into paper to buy, per reel, after box and paper stock.',
+        href: '/purchase-orders/planning',
+        icon: ClipboardList,
         permission: 'purchaseOrders' as const,
         action: 'view' as const,
     },
