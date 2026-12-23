@@ -37,6 +37,7 @@ const toPlan = (data: Raw | undefined): PaperPlan => ({
                 ? Object.fromEntries(Object.entries(r.paperPicks as Raw).filter(([, v]) => typeof v === 'string')) as Record<string, string>
                 : undefined,
             split1Pct: typeof r.split1Pct === 'number' ? r.split1Pct : null,
+            ...(r.perLayer === true ? { perLayer: true } : {}),
         }))
         : [],
     paperStock: data?.paperStock && typeof data.paperStock === 'object' ? data.paperStock as Record<string, number> : {},

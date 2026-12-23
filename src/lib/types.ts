@@ -37,6 +37,8 @@ export interface ProductSpecification {
 
 export interface ProductPlanningDefaults {
   deckleMm?: number | null;
+  /** Reel width (inches) used for every layer when they share one paper. */
+  reelInch?: number | null;
   weightKg?: number | null;
   paperPicks?: Record<string, string>;
   split1Pct?: number | null;

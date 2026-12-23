@@ -3,7 +3,7 @@
 import { AlertTriangle, Check, Info, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
 import type { RawMaterial } from '@/lib/types';
 import {
-    customerOf, findRawMaterial, formatInch, lineIssue, paperLabel, reelText, rawMaterialPaperKey, REMOVED,
+    customerOf, findRawMaterial, formatInch, isPaperCombination, lineIssue, paperKey, paperLabel, reelOptionsFor, reelText, rawMaterialPaperKey, REMOVED, slotKey,
     type PaperPlan, type PaperSlot, type PlanResult, type PlanRowInput, type PlanRowResult,
 } from '@/lib/paper-planning';
 import { Button } from '@/components/ui/button';
@@ -15,7 +15,7 @@ import { MIXED_PAPER } from '@/lib/box-engine';
 import { fmt, kg, NumCell, TABLE_BOX } from './shared';
 
 type Indexed = { r: PlanRowResult; i: number };
-export type SavedField = 'deckleMm' | 'weightKg' | 'paperPicks';
+export type SavedField = 'deckleMm' | 'weightKg' | 'reelInch' | 'paperPicks';
 
 const AUTO = '__auto__';
 const STICKY = 'sticky left-0 z-[1] bg-background';
@@ -92,8 +92,62 @@ function PaperCell({ r, i, materials, canEdit, setPick, updateRow, forget }: {
     const pick = (slot: string) => (v: string) => setPick(i, slot, v === AUTO ? '' : v);
 
     if (p.hasDesign) {
+        const combo = isPaperCombination(p.slots);
+        const layerPicked = p.slots.some(sl => valueOf(sl.slot));
+        const perLayer = combo || !!r.input.perLayer || layerPicked;
+
+        if (!perLayer) {
+            // All layers are the same paper (GSM may differ): one reel for the box.
+            const first = p.slots[0];
+            const reels = reelOptionsFor(materials, first.paperType, first.bf);
+            const current = r.input.reelInch || (eff.fromSaved.reel ? eff.reelInch : null);
+            const choices = current && !reels.includes(current) ? [...reels, current].sort((a, b) => a - b) : reels;
+            const gsms = Array.from(new Set(p.slots.map(sl => sl.gsm)));
+            const hasMaterial = (reel: number, gsm: number) =>
+                !!findRawMaterial({ key: paperKey(first.paperType, first.bf, gsm, reel) }, materials);
+            const missing = gsms.filter(g => !hasMaterial(p.reelInch, g));
+            return (
+                <div className="flex flex-col gap-1">
+                    <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
+                        <span className="font-semibold">All layers</span> · {({ KRAFT: 'Kraft', VIRGIN: 'Virgin' } as Record<string, string>)[first.paperType] || first.paperType}{first.bf ? ` · ${first.bf}` : ''} · {p.slots.map(sl => sl.gsm).join('/')} gsm
+                        {eff.fromSaved.reel && <SavedTag canEdit={canEdit} onForget={() => forget(r.input.productId, 'reelInch')} />}
+                    </div>
+                    <Select value={current ? String(current) : AUTO} disabled={!canEdit}
+                        onValueChange={v => updateRow(i, { reelInch: v === AUTO ? null : parseFloat(v) })}>
+                        <SelectTrigger className="h-8 w-56 text-xs"><SelectValue /></SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value={AUTO} className="text-xs">Auto: deckle → {reelText(p.autoReelInch)}</SelectItem>
+                            {choices.map(reel => {
+                                const have = gsms.filter(g => hasMaterial(reel, g));
+                                return (
+                                    <SelectItem key={reel} value={String(reel)} className="text-xs">
+                                        {formatInch(reel)} reel · {have.length === gsms.length ? 'all GSM in stock list' : `${have.length}/${gsms.length} GSM in list`}
+                                        {p.deckleMm > 0 && reel * 25.4 < p.deckleMm ? ' · narrower than deckle' : ''}
+                                    </SelectItem>
+                                );
+                            })}
+                        </SelectContent>
+                    </Select>
+                    {missing.length > 0 && p.reelInch > 0 && (
+                        <div className="text-[0.625rem] text-amber-600">No raw material for {missing.join(', ')} gsm @ {formatInch(p.reelInch)} (can be created when ordering)</div>
+                    )}
+                    {canEdit && (
+                        <button type="button" className="self-start text-[0.625rem] text-blue-600 underline" onClick={() => updateRow(i, { perLayer: true })}>
+                            A layer uses a different paper? Choose per layer
+                        </button>
+                    )}
+                </div>
+            );
+        }
+
+        const backToOne = () => {
+            const cleared: Record<string, string> = {};
+            p.slots.forEach(sl => { cleared[sl.slot] = ''; cleared[slotKey(sl.paperType, sl.bf, sl.gsm)] = ''; });
+            updateRow(i, { perLayer: false, paperPicks: { ...(r.input.paperPicks || {}), ...cleared } });
+        };
         return (
             <div className="flex flex-col gap-1.5">
+                {combo && <div className="text-[0.625rem] font-semibold text-amber-700 dark:text-amber-400">Paper combination: choose each layer</div>}
                 {p.slots.map(s => (
                     <div key={s.slot}>
                         <div className={cn('flex items-center gap-1 text-[0.625rem]', s.paperType === MIXED_PAPER && !valueOf(s.slot) ? 'text-amber-600' : 'text-muted-foreground')}>
@@ -103,6 +157,11 @@ function PaperCell({ r, i, materials, canEdit, setPick, updateRow, forget }: {
                             autoLabel={s.paperType === MIXED_PAPER ? 'Choose Virgin or Kraft' : `Auto: as designed @ ${reelText(p.reelInch)}`} disabled={!canEdit} />
                     </div>
                 ))}
+                {!combo && canEdit && (
+                    <button type="button" className="self-start text-[0.625rem] text-blue-600 underline" onClick={backToOne}>
+                        Same paper on all layers? Use one reel
+                    </button>
+                )}
             </div>
         );
     }
@@ -221,12 +280,6 @@ export function OrdersStockTab({ rows, result, canEdit, loading, materials, upda
                                         {p && p.deckleMm > 0 ? `${fmt(p.deckleMm / 25.4, 2)}" → ${reelText(p.autoReelInch)}` : ''}
                                     </div>
                                     {eff?.fromSaved.deckle && <SavedTag canEdit={canEdit} onForget={() => forget(r.input.productId, 'deckleMm')} />}
-                                    {!!r.input.reelInch && (
-                                        <div className="text-[0.625rem] text-amber-600">
-                                            reel fixed {formatInch(r.input.reelInch)}
-                                            {canEdit && <button type="button" className="ml-1 underline" onClick={() => updateRow(i, { reelInch: null })}>clear</button>}
-                                        </div>
-                                    )}
                                 </TableCell>
                                 <TableCell>
                                     <PaperCell r={r} i={i} materials={materials} canEdit={canEdit} setPick={setPick} updateRow={updateRow} forget={forget} />

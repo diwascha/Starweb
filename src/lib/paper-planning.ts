@@ -51,6 +51,8 @@ export interface PlanRowInput {
     /** Share of paper 1 in %, when a box without Box Designer data uses two
      *  papers. Default 50. */
     split1Pct?: number | null;
+    /** Choose paper layer by layer even though all layers share one paper. */
+    perLayer?: boolean;
 }
 
 /** The saved working sheet. */
@@ -251,11 +253,12 @@ export const analyzeProductPaper = (product: Product, reelOverride?: number | nu
 
 export interface EffectiveInput {
     deckleMm: number | null;
+    reelInch: number | null;
     weightKg: number | null;
     paperPicks: Record<string, string>;
     split1Pct: number | null;
     /** Which values came from the product's saved defaults. */
-    fromSaved: { deckle: boolean; weight: boolean; picks: string[]; split: boolean };
+    fromSaved: { deckle: boolean; reel: boolean; weight: boolean; picks: string[]; split: boolean };
 }
 
 /**
@@ -275,12 +278,14 @@ export const effectiveInput = (input: PlanRowInput, product?: Product): Effectiv
     });
     const pos = (v: unknown) => (num(v) > 0 ? num(v) : null);
     const deckle = pos(input.deckleMm) ?? pos(d.deckleMm);
+    const reel = pos(input.reelInch) ?? pos(d.reelInch);
     const weight = pos(input.weightKg) ?? pos(d.weightKg);
     const split = input.split1Pct ?? d.split1Pct ?? null;
     return {
-        deckleMm: deckle, weightKg: weight, paperPicks, split1Pct: split,
+        deckleMm: deckle, reelInch: reel, weightKg: weight, paperPicks, split1Pct: split,
         fromSaved: {
             deckle: !pos(input.deckleMm) && !!pos(d.deckleMm),
+            reel: !pos(input.reelInch) && !!pos(d.reelInch),
             weight: !pos(input.weightKg) && !!pos(d.weightKg),
             picks: fromSavedPicks,
             split: input.split1Pct == null && d.split1Pct != null,
@@ -296,6 +301,7 @@ export const defaultsToSave = (input: PlanRowInput, product: Product): ProductPl
     const before: ProductPlanningDefaults = product.planning || {};
     const next: ProductPlanningDefaults = { ...before };
     if (num(input.deckleMm) > 0) next.deckleMm = num(input.deckleMm);
+    if (num(input.reelInch) > 0) next.reelInch = num(input.reelInch);
     if (num(input.weightKg) > 0) next.weightKg = num(input.weightKg);
     if (input.split1Pct != null) next.split1Pct = input.split1Pct;
     if (input.paperPicks && Object.keys(input.paperPicks).length) {
@@ -304,7 +310,7 @@ export const defaultsToSave = (input: PlanRowInput, product: Product): ProductPl
         next.paperPicks = picks;
     }
     const norm = (x: ProductPlanningDefaults) => JSON.stringify({
-        deckleMm: x.deckleMm ?? null, weightKg: x.weightKg ?? null, split1Pct: x.split1Pct ?? null,
+        deckleMm: x.deckleMm ?? null, reelInch: x.reelInch ?? null, weightKg: x.weightKg ?? null, split1Pct: x.split1Pct ?? null,
         paperPicks: Object.fromEntries(Object.entries(x.paperPicks || {}).sort()),
     });
     return norm(next) === norm(before) ? null : next;
@@ -404,7 +410,7 @@ export const computePlan = (
         if (!product) return { input, totalQty, netBoxes, surplusBoxes, netKg: 0 };
 
         const eff = effectiveInput(input, product);
-        const paper = analyzeProductPaper(product, input.reelInch, eff.deckleMm);
+        const paper = analyzeProductPaper(product, eff.reelInch, eff.deckleMm);
         const picks = eff.paperPicks;
         const typed = num(eff.weightKg);
         const boxKg = typed > 0 ? typed : paper.boxKg;
@@ -449,7 +455,7 @@ export const computePlan = (
             // chosen", rather than vanishing from the totals.
             const two = !!picks.p2;
             const share1 = two ? Math.min(100, Math.max(0, eff.split1Pct ?? 50)) / 100 : 1;
-            const fallbackReel = num(input.reelInch) || paper.autoReelInch;
+            const fallbackReel = num(eff.reelInch) || paper.autoReelInch;
             (two ? [['p1', share1], ['p2', 1 - share1]] as const : [['p1', 1]] as const).forEach(([slot, share]) => {
                 const spec = pickSpec(picks[slot]) || { paperType: UNSPECIFIED, bf: '', gsm: 0, reelInch: fallbackReel };
                 if (spec.paperType === UNSPECIFIED) warn('Paper not chosen: pick it from the paper list so it can be ordered.');
@@ -694,6 +700,23 @@ export const rawMaterialForLine = (line: Pick<PaperLine, 'paperType' | 'bf' | 'g
     const parts = [type, `${size} inch`, `${line.gsm} GSM`];
     if (line.bf) parts.push(line.bf);
     return { type, name: parts.join(' - '), size, gsm: String(line.gsm), bf: line.bf, units: ['KG'] };
+};
+
+/**
+ * True when the box's layers use different papers (type, or BF for kraft),
+ * or the old Mixed label: then each layer needs its own paper choice.
+ * Different GSMs alone are normal and still count as one paper.
+ */
+export const isPaperCombination = (slots: PaperSlot[]): boolean =>
+    slots.some(s => s.paperType === MIXED_PAPER) || new Set(slots.map(s => `${s.paperType}|${s.bf}`)).size > 1;
+
+/** Reel widths stocked for one paper (type and BF); all paper reels if none. */
+export const reelOptionsFor = (materials: RawMaterial[], paperType: string, bf: string): number[] => {
+    const own = materials.filter(m => {
+        const [t, b] = (rawMaterialPaperKey(m) || '').split('|');
+        return t === paperType && b === bf;
+    });
+    return reelOptions(own.length ? own : materials);
 };
 
 /** Why a paper line can't be ordered yet, or null when it can. */

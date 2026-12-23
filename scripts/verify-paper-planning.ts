@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue, isPaperCombination, reelOptionsFor, findRawMaterial,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -190,7 +190,7 @@ const S = product('S', { dimension: '' }, { planning: { deckleMm: 622, weightKg:
 const sv = computePlan({ rows: [{ productId: 'S', pendingQty: 10, newQty: 0, boxStock: 0 }], paperStock: {} }, [S], {}, mN);
 check('saved weight used', sv.rows[0].netKg, 4);
 check('saved pick used', [sv.papers[0].gsm, sv.papers[0].reelInch], [150, 24.5]);
-check('fromSaved flags', sv.rows[0].eff!.fromSaved, { deckle: true, weight: true, picks: ['p1'], split: false });
+check('fromSaved flags', sv.rows[0].eff!.fromSaved, { deckle: true, reel: false, weight: true, picks: ['p1'], split: false });
 const own = computePlan({ rows: [{ productId: 'S', pendingQty: 10, newQty: 0, boxStock: 0, weightKg: 0.5, paperPicks: { p1: '' } }], paperStock: {} }, [S], {}, mN);
 check('row weight beats saved', own.rows[0].netKg, 5);
 check('explicit auto beats saved pick', own.papers[0].paperType, 'UNSPECIFIED');
@@ -232,6 +232,23 @@ const many = computePlan({ rows: [
 ], paperStock: {} }, [A, MX, N], {}, mL);
 check('multi: row total == paper total', many.rows.reduce((t, r) => t + r.netKg, 0), sumPapers(many));
 check('multi: virgin used in both', many.papers.find(p => p.paperType === 'VIRGIN')!.breakdown.map(b => b.name), ['A', 'MX']);
+
+// One paper for all layers vs a combination.
+check('same paper, different GSM = one selector', isPaperCombination(analyzeProductPaper(A).slots), false);
+check('mixed label = per layer', isPaperCombination(analyzeProductPaper(MX).slots), true);
+const VK = product('VK', { dimension: '300x200x150' }, { layers: [
+    { id: 'a', kind: 'liner', paperType: 'VIRGIN', bf: '', gsm: '150' },
+    { id: 'b', kind: 'flute', paperType: 'KRAFT', bf: '18 BF', gsm: '120', fluteProfile: 'B' },
+    { id: 'c', kind: 'liner', paperType: 'KRAFT', bf: '18 BF', gsm: '150' },
+] as any });
+check('virgin + kraft layers = per layer', isPaperCombination(analyzeProductPaper(VK).slots), true);
+// One reel for the whole box: every layer goes to that reel.
+const one = computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0, reelInch: 24.5 }], paperStock: {} }, [A], {}, mN);
+check('one reel for all layers', one.papers.map(p => p.reelInch), [24.5, 24.5]);
+check('one reel matches raw materials per gsm', one.papers.map(p => findRawMaterial(p, mN)?.id), ['k120', 'k150']);
+check('saved reel used', computePlan({ rows: [{ productId: 'R', pendingQty: 1, newQty: 0, boxStock: 0 }], paperStock: {} }, [{ ...A, id: 'R', planning: { reelInch: 24.5 } }], {}, mN).papers[0].reelInch, 24.5);
+check('reel options for kraft 18 BF', reelOptionsFor(mL, 'KRAFT', '18 BF'), [15, 16, 24.5]);
+check('reel options for virgin', reelOptionsFor(mL, 'VIRGIN', ''), [15]);
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
