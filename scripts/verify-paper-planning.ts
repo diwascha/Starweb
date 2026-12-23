@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -34,8 +34,8 @@ const pa = analyzeProductPaper(A);
 check('deckle mm', pa.deckleMm, 370);
 check('sheet length mm', pa.sheetLengthMm, 1062);
 check('auto reel 370mm -> 15"', pa.reelInch, 15);   // 14.57" up to the next half inch
-check('paper count', pa.needs.length, 2);
-check('liner kg/box', pa.needs.find(n => n.gsm === 150)!.kgPerBox, linerKg);
+check('one need per box layer', pa.needs.map(n => n.slot), ['L1', 'L2', 'L3']);
+check('liner kg/box', pa.needs.filter(n => n.gsm === 150).reduce((t, n) => t + n.kgPerBox, 0), linerKg);
 check('flute kg/box', pa.needs.find(n => n.gsm === 120)!.kgPerBox, fluteKg);
 check('box kg', pa.boxKg, linerKg + fluteKg);
 
@@ -197,6 +197,41 @@ check('explicit auto beats saved pick', own.papers[0].paperType, 'UNSPECIFIED');
 check('defaults to save: new weight', defaultsToSave({ productId: 'S', pendingQty: 0, newQty: 0, boxStock: 0, weightKg: 0.5 }, S), { deckleMm: 622, weightKg: 0.5, paperPicks: { p1: 'k150' } });
 check('defaults unchanged -> null', defaultsToSave({ productId: 'S', pendingQty: 0, newQty: 0, boxStock: 0, weightKg: 0.4 }, S), null);
 check('auto pick removes saved pick', defaultsToSave({ productId: 'S', pendingQty: 0, newQty: 0, boxStock: 0, paperPicks: { p1: '' } }, S)!.paperPicks, {});
+
+// Per-layer picks: outer and inner (both 150) can get different papers.
+const mL: RawMaterial[] = [...mN,
+    { id: 'v150', type: 'Virgin Paper', name: 'V150', size: '15', gsm: '150', bf: '', units: ['KG'], createdBy: '', createdAt: '', ownership: 'Both' },
+    { id: 'k150n', type: 'Kraft Paper', name: 'K150', size: '15', gsm: '150', bf: '18 BF', units: ['KG'], createdBy: '', createdAt: '', ownership: 'Both' },
+];
+const per = computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0, paperPicks: { L1: 'v150', L3: 'k150n' } }], paperStock: {} }, [A], {}, mL);
+check('outer to virgin', per.papers.find(p => p.paperType === 'VIRGIN')!.requiredKg, 100 * linerKg / 2);
+check('inner to kraft', per.papers.find(p => p.paperType === 'KRAFT' && p.gsm === 150)!.requiredKg, 100 * linerKg / 2);
+const sumPapers = (r: ReturnType<typeof computePlan>) => r.papers.reduce((t, p) => t + p.requiredKg, 0);
+check('row kg == paper total (per-layer picks)', per.totals.netKg, sumPapers(per));
+
+// Picking a lighter paper: row kg follows the paper table, not the design weight.
+check('row kg == paper total (gsm change)', pick.totals.netKg, sumPapers(pick));
+check('row kg below design weight after 140 gsm pick', pick.rows[0].netKg < 100 * (linerKg + fluteKg), true);
+check('breakdown adds up', pick.papers.every(p => Math.abs(p.breakdown.reduce((t, b) => t + b.kg, 0) - p.requiredKg) < 1e-9), true);
+
+// Old Mixed (VIRGIN & KRAFT) product: one selector per layer, flagged until chosen.
+const MX = product('MX', { dimension: '300x200x150', ply: '3', paperType: 'VIRGIN & KRAFT', topGsm: '150', flute1Gsm: '120', bottomGsm: '150', wastagePercent: '3.5' });
+const mx = computePlan({ rows: [{ productId: 'MX', pendingQty: 100, newQty: 0, boxStock: 0 }], paperStock: {} }, [MX], {}, mL);
+check('mixed: 3 layer selectors', mx.rows[0].paper!.slots.map(x => x.slot), ['L1', 'L2', 'L3']);
+check('mixed: flagged', mx.rows[0].paper!.warnings.some(w => w.startsWith('Mixed paper')), true);
+check('mixed: lines not orderable', mx.papers.every(p => lineIssue(p) !== null), true);
+const mx2 = computePlan({ rows: [{ productId: 'MX', pendingQty: 100, newQty: 0, boxStock: 0, paperPicks: { L1: 'v150', L2: 'k120', L3: 'k150n' } }], paperStock: {} }, [MX], {}, mL);
+check('mixed chosen: no issue left', mx2.papers.every(p => lineIssue(p) === null), true);
+check('mixed chosen: totals reconcile', mx2.totals.netKg, sumPapers(mx2));
+
+// Several products: grand totals reconcile and every line lists who uses it.
+const many = computePlan({ rows: [
+    { productId: 'A', pendingQty: 120, newQty: 0, boxStock: 20, paperPicks: { L1: 'v150' } },
+    { productId: 'MX', pendingQty: 50, newQty: 0, boxStock: 0, paperPicks: { L1: 'v150', L2: 'k120', L3: 'k150n' } },
+    { productId: 'N', pendingQty: 10, newQty: 0, boxStock: 0, weightKg: 0.5, deckleMm: 622 },
+], paperStock: {} }, [A, MX, N], {}, mL);
+check('multi: row total == paper total', many.rows.reduce((t, r) => t + r.netKg, 0), sumPapers(many));
+check('multi: virgin used in both', many.papers.find(p => p.paperType === 'VIRGIN')!.breakdown.map(b => b.name), ['A', 'MX']);
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

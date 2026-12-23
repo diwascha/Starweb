@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation';
 import { Loader2, ShoppingCart } from 'lucide-react';
 import type { Party, PurchaseOrder, PurchaseOrderItem, RawMaterial } from '@/lib/types';
 import {
-    findRawMaterial, lineKg, paperLabel, PO_PREFILL_KEY, rawMaterialForLine, reelText, UNSPECIFIED,
+    findRawMaterial, lineKg, paperLabel, PO_PREFILL_KEY, rawMaterialForLine, reelText, lineIssue,
     type PaperLine,
 } from '@/lib/paper-planning';
 import { addRawMaterial } from '@/services/raw-material-service';
@@ -55,7 +55,7 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
         .sort((a, b) => a.name.localeCompare(b.name)), [parties]);
 
     const rowInfo = (l: PaperLine) => {
-        if (l.paperType === UNSPECIFIED || l.reelInch <= 0) return { kind: 'incomplete' as const };
+        if (lineIssue(l)) return { kind: 'incomplete' as const };
         const m = findRawMaterial(l, rawMaterials);
         if (m) {
             const u = weightUnit(m);
@@ -198,7 +198,7 @@ export function ConvertPoDialog({ open, onOpenChange, papers, rawMaterials, part
                                             {info.kind === 'create' && <span className={createMissing ? 'text-blue-600' : 'text-amber-600'}>{createMissing ? `Will be created: ${rawMaterialForLine(l).name}` : 'Missing (tick “Create missing”)'}</span>}
                                             {info.kind === 'no-unit' && <span className="text-amber-600">{info.material.name} has no KG/TON unit</span>}
                                             {info.kind === 'unsupported' && <span className="text-amber-600">{l.paperType} paper: add it in Raw Materials</span>}
-                                            {info.kind === 'incomplete' && <span className="text-amber-600">Choose the paper / deckle on the Orders &amp; stock tab first</span>}
+                                            {info.kind === 'incomplete' && <span className="text-amber-600">{lineIssue(l)}: fix it on the Orders &amp; stock tab</span>}
                                         </TableCell>
                                     </TableRow>
                                 );

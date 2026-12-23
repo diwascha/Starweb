@@ -3,7 +3,7 @@
 import { AlertTriangle, Check, Info, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
 import type { RawMaterial } from '@/lib/types';
 import {
-    customerOf, findRawMaterial, formatInch, paperLabel, reelText, rawMaterialPaperKey, REMOVED, UNSPECIFIED,
+    customerOf, findRawMaterial, formatInch, lineIssue, paperLabel, reelText, rawMaterialPaperKey, REMOVED,
     type PaperPlan, type PaperSlot, type PlanResult, type PlanRowInput, type PlanRowResult,
 } from '@/lib/paper-planning';
 import { Button } from '@/components/ui/button';
@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, Table
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { MIXED_PAPER } from '@/lib/box-engine';
 import { fmt, kg, NumCell, TABLE_BOX } from './shared';
 
 type Indexed = { r: PlanRowResult; i: number };
@@ -42,7 +43,13 @@ function PaperSelect({ value, onChange, materials, match, autoLabel, disabled }:
     value: string; onChange: (v: string) => void; materials: RawMaterial[];
     match?: PaperSlot; autoLabel: string; disabled?: boolean;
 }) {
-    const isMatch = (m: RawMaterial) => !!match && rawMaterialPaperKey(m)?.startsWith(`${match.paperType}|${match.bf}|${match.gsm}|`);
+    // Same type, BF and GSM as designed; for a Mixed layer, Kraft or Virgin of that GSM.
+    const isMatch = (m: RawMaterial) => {
+        if (!match) return false;
+        const [type, bf, gsm] = (rawMaterialPaperKey(m) || '').split('|');
+        if (Number(gsm) !== match.gsm) return false;
+        return match.paperType === MIXED_PAPER ? ['KRAFT', 'VIRGIN'].includes(type) : type === match.paperType && bf === match.bf;
+    };
     const matching = materials.filter(isMatch);
     const others = materials.filter(m => !isMatch(m));
     const known = !value || value === AUTO || materials.some(m => m.id === value);
@@ -54,7 +61,7 @@ function PaperSelect({ value, onChange, materials, match, autoLabel, disabled }:
                 {!known && <SelectItem value={value} className="text-xs text-amber-600">Removed raw material</SelectItem>}
                 {matching.length > 0 && (
                     <SelectGroup>
-                        <SelectLabel className="text-[0.625rem]">Same paper as designed</SelectLabel>
+                        <SelectLabel className="text-[0.625rem]">{match?.paperType === MIXED_PAPER ? `Kraft or Virgin, ${match.gsm} gsm` : 'Same paper as designed'}</SelectLabel>
                         {matching.map(m => <SelectItem key={m.id} value={m.id} className="text-xs">{m.name || `${m.type} ${m.size}"`}</SelectItem>)}
                     </SelectGroup>
                 )}
@@ -89,11 +96,11 @@ function PaperCell({ r, i, materials, canEdit, setPick, updateRow, forget }: {
             <div className="flex flex-col gap-1.5">
                 {p.slots.map(s => (
                     <div key={s.slot}>
-                        <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
-                            {s.roles.join(', ')} · {paperLabel(s)} {saved(s.slot)}
+                        <div className={cn('flex items-center gap-1 text-[0.625rem]', s.paperType === MIXED_PAPER && !valueOf(s.slot) ? 'text-amber-600' : 'text-muted-foreground')}>
+                            <span className="font-semibold">{s.roles.join(', ')}</span> · {s.paperType === MIXED_PAPER ? `Mixed · ${s.gsm} gsm` : paperLabel(s)} {saved(s.slot)}
                         </div>
                         <PaperSelect value={valueOf(s.slot)} onChange={pick(s.slot)} materials={materials} match={s}
-                            autoLabel={`Auto: as designed @ ${reelText(p.reelInch)}`} disabled={!canEdit} />
+                            autoLabel={s.paperType === MIXED_PAPER ? 'Choose Virgin or Kraft' : `Auto: as designed @ ${reelText(p.reelInch)}`} disabled={!canEdit} />
                     </div>
                 ))}
             </div>
@@ -200,7 +207,10 @@ export function OrdersStockTab({ rows, result, canEdit, loading, materials, upda
                                         )}
                                     </div>
                                     {eff?.fromSaved.weight && <div><SavedTag canEdit={canEdit} onForget={() => forget(r.input.productId, 'weightKg')} /></div>}
-                                    {!eff?.fromSaved.weight && r.weightTyped && p?.hasDesign && <div className="text-[0.625rem] text-amber-600">calc. {fmt(p.boxKg, 3)}</div>}
+                                    {!eff?.fromSaved.weight && r.weightTyped && p?.hasDesign && <div className="text-[0.625rem] text-amber-600">designed {fmt(p.boxKg, 3)}</div>}
+                                    {p?.hasDesign && r.boxKg !== undefined && Math.abs(r.boxKg - (r.weightTyped ? (eff?.weightKg || 0) : p.boxKg)) > 0.0005 && (
+                                        <div className="text-[0.625rem] text-blue-600" title="Weight after the chosen papers' GSM; this is what the Paper columns use">with chosen papers {fmt(r.boxKg, 3)}</div>
+                                    )}
                                 </TableCell>
                                 <TableCell className="text-right">
                                     <NumCell value={r.input.deckleMm} className="ml-auto w-20"
@@ -272,7 +282,7 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
 }) {
     const t = result.totals;
     const shortages = result.papers.filter(p => p.needKg > 0).length;
-    const incomplete = result.papers.filter(p => p.requiredKg > 0 && (p.paperType === UNSPECIFIED || p.reelInch <= 0));
+    const incomplete = result.papers.filter(p => p.requiredKg > 0 && lineIssue(p));
     return (
         <div className="space-y-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -288,7 +298,7 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
             </div>
             {incomplete.length > 0 && (
                 <p className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-                    {incomplete.length} line(s) are counted but incomplete (paper not chosen or reel unknown). Choose the paper on the Orders &amp; stock tab so they can be ordered.
+                    {incomplete.length} line(s) are counted in the totals but can&apos;t be ordered yet (paper not chosen, Mixed paper or reel unknown). Choose the paper per layer on the Orders &amp; stock tab.
                 </p>
             )}
             <div className={TABLE_BOX}>
@@ -297,7 +307,7 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
                         <TableRow>
                             <TableHead>Paper</TableHead>
                             <TableHead>Reel</TableHead>
-                            <TableHead>Used in</TableHead>
+                            <TableHead>Used in (kg)</TableHead>
                             <TableHead className="text-right">Required (kg)</TableHead>
                             <TableHead className="text-right">Paper in stock (kg)</TableHead>
                             <TableHead className="text-right">Already ordered (kg)</TableHead>
@@ -307,12 +317,14 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
                     <TableBody>
                         {result.papers.length === 0 && <Empty cols={7} text="Add products with orders first." />}
                         {result.papers.map(line => {
-                            const unknown = line.paperType === UNSPECIFIED || line.reelInch <= 0;
+                            const issue = lineIssue(line);
+                            const unknown = !!issue;
                             const material = unknown ? undefined : findRawMaterial(line, rawMaterials);
                             return (
                                 <TableRow key={line.key} className={cn(line.requiredKg === 0 && 'opacity-50', unknown && 'bg-amber-50/60 dark:bg-amber-950/20')}>
                                     <TableCell>
                                         <div className={cn('font-medium', unknown && 'text-amber-700 dark:text-amber-400')}>{unknown && <AlertTriangle className="mr-1 inline h-3 w-3" />}{paperLabel(line)}</div>
+                                        {issue && <div className="text-[0.625rem] text-amber-600">{issue}</div>}
                                         {!unknown && !material && line.needKg > 0 && (
                                             <div className="text-[0.625rem] text-amber-600">No raw material yet (can be created when ordering)</div>
                                         )}
@@ -320,7 +332,14 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
                                     <TableCell className="font-mono text-xs whitespace-nowrap">
                                         {reelText(line.reelInch)} {line.reelInch > 0 && <span className="text-muted-foreground">({fmt(line.reelInch * 25.4)} mm)</span>}
                                     </TableCell>
-                                    <TableCell className="max-w-[260px] text-xs text-muted-foreground"><div className="line-clamp-2" title={line.usedIn.join(', ')}>{line.usedIn.join(', ') || '—'}</div></TableCell>
+                                    <TableCell className="min-w-[220px] text-xs">
+                                        {line.breakdown.length === 0 ? <span className="text-muted-foreground">—</span> : line.breakdown.map(b => (
+                                            <div key={b.name} className="flex justify-between gap-3">
+                                                <span className="truncate text-muted-foreground" title={b.name}>{b.name}</span>
+                                                <span className="font-mono whitespace-nowrap">{kg(b.kg)}</span>
+                                            </div>
+                                        ))}
+                                    </TableCell>
                                     <TableCell className="text-right font-mono text-xs">{kg(line.requiredKg)}</TableCell>
                                     <TableCell className="text-right">
                                         <NumCell value={draft.paperStock[line.key]} step="0.01" disabled={!canEdit || unknown} onChange={v => onStock(line.key, v)} className="ml-auto" />

@@ -25,7 +25,7 @@
  */
 
 import type { Product, ProductPlanningDefaults, PurchaseOrder, RawMaterial } from './types';
-import { calculateLayers, deriveLayers, resolveGeometry } from './box-engine';
+import { calculateLayers, deriveLayers, resolveGeometry, MIXED_PAPER } from './box-engine';
 import type { RateContext } from './box-engine';
 import { normalizeBF } from './utils';
 import { NEPALI_MONTHS } from './constants';
@@ -78,6 +78,9 @@ export interface PaperNeed {
     part: string;
     /** Layer roles using this paper, e.g. "Outer liner", "Flute". */
     roles: string[];
+    /** Box layers only: the layer this need is (`L1` = outer, ...), which
+     *  is what a paper choice attaches to. Accessories have none. */
+    slot?: string;
 }
 
 /** One paper of the box itself that the user can choose a raw material for. */
@@ -177,7 +180,7 @@ export const productToCostItem = (product: Product): Record<string, unknown> => 
 };
 
 /** Papers of one costing item (box or accessory), gross kg for `pcs` pieces. */
-const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: number | null, deckleOverride: number | null = null) => {
+const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: number | null, deckleOverride: number | null = null, perLayer = false) => {
     const geometry = resolveGeometry(item);
     const wastage = num(item.wastagePercent);
     const deckle = deckleOverride && deckleOverride > 0 ? deckleOverride : geometry.sheetSizeL;
@@ -191,6 +194,12 @@ const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: nu
             const bf = bfFor(paperType, l.bf);
             const kg = l.weightGross / 1000;
             const key = paperKey(paperType, bf, l.gsm, reel);
+            // The box itself keeps one need per layer, so Outer, Flute and
+            // Inner can each be given their own paper; accessories are summed.
+            if (perLayer) {
+                needs.push({ key, paperType, bf, gsm: l.gsm, reelInch: reel, kgPerBox: kg, part, roles: [l.roleLabel], slot: `L${l.position}` });
+                return;
+            }
             const same = needs.find(n => n.key === key);
             if (same) {
                 same.kgPerBox += kg;
@@ -204,12 +213,12 @@ const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: nu
 /** Everything one product box needs, accessories (pieces per box) included. */
 export const analyzeProductPaper = (product: Product, reelOverride?: number | null, deckleOverride?: number | null): ProductPaper => {
     const warnings: string[] = [];
-    const main = itemNeeds(productToCostItem(product), product.name, reelOverride ?? null, deckleOverride ?? null);
+    const main = itemNeeds(productToCostItem(product), product.name, reelOverride ?? null, deckleOverride ?? null, true);
     if (main.geometry.sheetArea <= 0) warnings.push('Box size (L x B x H) missing in Box Designer.');
     else if (main.needs.length === 0) warnings.push('Paper GSM missing in Box Designer.');
 
     const slots: PaperSlot[] = main.needs.map(n => ({
-        slot: slotKey(n.paperType, n.bf, n.gsm), paperType: n.paperType, bf: n.bf, gsm: n.gsm, roles: n.roles,
+        slot: n.slot!, paperType: n.paperType, bf: n.bf, gsm: n.gsm, roles: n.roles,
     }));
     const needs = [...main.needs];
     (product.accessories || []).forEach(acc => {
@@ -307,8 +316,11 @@ export interface PlanRowResult {
     paper?: ProductPaper;
     /** Row values after the product's saved defaults are applied. */
     eff?: EffectiveInput;
-    /** kg per box used: the typed weight, else the calculated one. */
+    /** kg per box as it goes to the paper table: Box Designer (or typed)
+     *  weight after the chosen papers' GSM. netKg = netBoxes x boxKg. */
     boxKg?: number;
+    /** kg per box straight from the Box Designer data, before any choice. */
+    designKg?: number;
     weightTyped?: boolean;
     totalQty: number;
     netBoxes: number;
@@ -328,6 +340,8 @@ export interface PaperLine {
     onOrderKg: number;
     needKg: number;
     usedIn: string[];
+    /** kg of this line per product (and accessory), adding up to requiredKg. */
+    breakdown: { name: string; kg: number }[];
 }
 
 export interface PlanResult {
@@ -350,18 +364,25 @@ export const computePlan = (
     const materialById = new Map(materials.map(m => [m.id, m]));
     const lines = new Map<string, PaperLine>();
 
-    const addNeed = (n: Omit<PaperNeed, 'key' | 'roles'>, kgTotal: number, usedName: string, counts: boolean) => {
+    /** Add one product's paper to its line and return the kg added, so the
+     *  row's own total is built from exactly the same figures. */
+    const addNeed = (n: Pick<PaperNeed, 'paperType' | 'bf' | 'gsm' | 'reelInch'>, kgTotal: number, usedName: string, counts: boolean) => {
         const key = paperKey(n.paperType, n.bf, n.gsm, n.reelInch);
         let line = lines.get(key);
         if (!line) {
             line = {
                 key, paperType: n.paperType, bf: n.bf, gsm: n.gsm, reelInch: n.reelInch,
-                requiredKg: 0, stockKg: 0, onOrderKg: 0, needKg: 0, usedIn: [],
+                requiredKg: 0, stockKg: 0, onOrderKg: 0, needKg: 0, usedIn: [], breakdown: [],
             };
             lines.set(key, line);
         }
         line.requiredKg += kgTotal;
-        if (counts && !line.usedIn.includes(usedName)) line.usedIn.push(usedName);
+        if (counts) {
+            if (!line.usedIn.includes(usedName)) line.usedIn.push(usedName);
+            const b = line.breakdown.find(x => x.name === usedName);
+            if (b) b.kg += kgTotal; else line.breakdown.push({ name: usedName, kg: kgTotal });
+        }
+        return kgTotal;
     };
 
     /** The paper spec of a chosen raw material, or null if it isn't a usable paper. */
@@ -389,6 +410,12 @@ export const computePlan = (
         const boxKg = typed > 0 ? typed : paper.boxKg;
         const counts = netBoxes > 0;
 
+        // Kg per box as it actually goes to the paper table (after paper
+        // choices), and the row total built from the same additions.
+        let usedKgPerBox = 0;
+        let rowKg = 0;
+        const warn = (w: string) => { if (!paper.warnings.includes(w)) paper.warnings.push(w); };
+
         if (paper.hasDesign) {
             // A typed weight scales every paper by the same factor, so the
             // split between liners and flute stays as the Box Designer has it.
@@ -396,14 +423,25 @@ export const computePlan = (
             paper.needs.forEach(n => {
                 const isBox = n.part === product.name;
                 const usedName = isBox ? product.name : `${product.name} (${n.part})`;
-                const spec = isBox ? pickSpec(picks[slotKey(n.paperType, n.bf, n.gsm)]) : null;
+                // A layer's own pick; picks made before per-layer choice were
+                // keyed by paper and still apply to every layer of that paper.
+                const pickId = isBox && n.slot ? (picks[n.slot] ?? picks[slotKey(n.paperType, n.bf, n.gsm)]) : undefined;
+                const spec = pickSpec(pickId);
+                let kgPerBox: number;
                 if (spec) {
                     // A different GSM than designed changes the weight in proportion.
-                    const kgPerBox = n.kgPerBox * scale * (n.gsm > 0 ? spec.gsm / n.gsm : 1);
-                    addNeed({ ...spec, kgPerBox, part: n.part }, netBoxes * kgPerBox, usedName, counts);
+                    kgPerBox = n.kgPerBox * scale * (n.gsm > 0 ? spec.gsm / n.gsm : 1);
+                    rowKg += addNeed(spec, netBoxes * kgPerBox, usedName, counts);
                 } else {
-                    addNeed(n, netBoxes * n.kgPerBox * scale, usedName, counts);
+                    kgPerBox = n.kgPerBox * scale;
+                    if (n.paperType === MIXED_PAPER) {
+                        warn(isBox
+                            ? 'Mixed paper (VIRGIN & KRAFT): choose Virgin or Kraft for each layer.'
+                            : `Accessory "${n.part}" is Mixed paper: set each layer in the Box Designer.`);
+                    }
+                    rowKg += addNeed(n, netBoxes * kgPerBox, usedName, counts);
                 }
+                usedKgPerBox += kgPerBox;
             });
         } else if (typed > 0) {
             // No usable Box Designer data: the typed weight is split over the
@@ -414,22 +452,20 @@ export const computePlan = (
             const fallbackReel = num(input.reelInch) || paper.autoReelInch;
             (two ? [['p1', share1], ['p2', 1 - share1]] as const : [['p1', 1]] as const).forEach(([slot, share]) => {
                 const spec = pickSpec(picks[slot]) || { paperType: UNSPECIFIED, bf: '', gsm: 0, reelInch: fallbackReel };
-                if (spec.paperType === UNSPECIFIED) {
-                    const warn = 'Paper not chosen: pick it from the paper list so it can be ordered.';
-                    if (!paper.warnings.includes(warn)) paper.warnings.push(warn);
-                }
-                if (spec.reelInch <= 0) {
-                    const warn = 'Deckle not set: enter it, or pick a paper, to know the reel width.';
-                    if (!paper.warnings.includes(warn)) paper.warnings.push(warn);
-                }
-                addNeed({ ...spec, kgPerBox: typed * share, part: product.name }, netBoxes * typed * share, product.name, counts);
+                if (spec.paperType === UNSPECIFIED) warn('Paper not chosen: pick it from the paper list so it can be ordered.');
+                if (spec.reelInch <= 0) warn('Deckle not set: enter it, or pick a paper, to know the reel width.');
+                rowKg += addNeed(spec, netBoxes * typed * share, product.name, counts);
+                usedKgPerBox += typed * share;
             });
-            paper.warnings.push('Using the typed weight per box.');
+            warn('Using the typed weight per box.');
         } else {
-            paper.warnings.push('Enter the weight per box to include it in Paper to order.');
+            warn('Enter the weight per box to include it in Paper to order.');
         }
 
-        return { input, product, paper, eff, boxKg, weightTyped: typed > 0, totalQty, netBoxes, surplusBoxes, netKg: netBoxes * boxKg };
+        return {
+            input, product, paper, eff, boxKg: usedKgPerBox || boxKg, designKg: paper.boxKg,
+            weightTyped: typed > 0, totalQty, netBoxes, surplusBoxes, netKg: rowKg,
+        };
     });
 
     const papers = Array.from(lines.values())
@@ -658,6 +694,14 @@ export const rawMaterialForLine = (line: Pick<PaperLine, 'paperType' | 'bf' | 'g
     const parts = [type, `${size} inch`, `${line.gsm} GSM`];
     if (line.bf) parts.push(line.bf);
     return { type, name: parts.join(' - '), size, gsm: String(line.gsm), bf: line.bf, units: ['KG'] };
+};
+
+/** Why a paper line can't be ordered yet, or null when it can. */
+export const lineIssue = (line: Pick<PaperLine, 'paperType' | 'reelInch'>): string | null => {
+    if (line.paperType === UNSPECIFIED) return 'Paper not chosen';
+    if (line.paperType === MIXED_PAPER) return 'Mixed paper: choose Virgin or Kraft per layer';
+    if (line.reelInch <= 0) return 'Reel width unknown';
+    return null;
 };
 
 export const reelText = (inch: number) => (inch > 0 ? formatInch(inch) : 'Reel not set');
