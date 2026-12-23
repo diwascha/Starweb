@@ -344,7 +344,7 @@ export default function PaperPlanningPage() {
             <OrderStatusReport open={reportOpen} onOpenChange={setReportOpen} result={result} monthText={monthLabel(month)} />
             {convertOpen && (
                 <ConvertPoDialog open={convertOpen} onOpenChange={setConvertOpen} papers={result.papers} rawMaterials={rawMaterials}
-                    parties={parties} drafts={orders.filter(po => po.isDraft)} username={user?.username || ''} monthText={monthLabel(month)} />
+                    parties={parties} drafts={orders.filter(po => po.status === 'Draft').sort((a, b) => (b.updatedAt || b.createdAt || '').localeCompare(a.updatedAt || a.createdAt || ''))} username={user?.username || ''} monthText={monthLabel(month)} />
             )}
         </div>
         </TooltipProvider>

@@ -48,7 +48,11 @@ const fromFirestore = (snapshot: QueryDocumentSnapshot<DocumentData> | DocumentD
         amendments: data.amendments || [],
         versions: data.versions || [],
         status: data.status || 'Draft',
-        isDraft: !!data.isDraft,
+        // The status is the truth. Changing a status from the PO list used to
+        // leave `isDraft: true` behind, so delivered or ordered POs still read
+        // as drafts: they filled the draft pickers, were skipped as "already
+        // ordered" paper, and editing one would have saved it back as a Draft.
+        isDraft: (data.status || 'Draft') === 'Draft',
         deliveryDate: data.deliveryDate,
         shippedDate: data.shippedDate,
         remarks: data.remarks,
@@ -212,7 +216,7 @@ export const updatePurchaseOrder = async (id: string, poUpdate: Partial<Omit<Pur
     // never resolves while offline (Firestore acknowledges writes at the
     // server), so the save button span forever on a dropped line even though
     // the order was safely queued. Failures are reported instead.
-    logAudit(`Purchase Order Modified: ${currentData.poNumber}`, 'Procurement', { id, isAmendment: !currentData.isDraft });
+    logAudit(`Purchase Order Modified: ${currentData.poNumber}`, 'Procurement', { id, isAmendment: (currentData.status || 'Draft') !== 'Draft' });
     reportWriteFailure(
         updateDoc(poDocRef, payload),
         { path: poDocRef.path, operation: 'update', requestResourceData: payload }

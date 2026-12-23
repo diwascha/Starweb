@@ -10,11 +10,10 @@ import {
 } from '@/lib/paper-planning';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { MIXED_PAPER } from '@/lib/box-engine';
-import { fmt, kg, NumCell, TABLE_BOX } from './shared';
+import { fmt, kg, NumCell, SearchSelect, TABLE_BOX, type SearchGroup, type SearchOption } from './shared';
 
 type Indexed = { r: PlanRowResult; i: number };
 export type SavedField = 'deckleMm' | 'weightKg' | 'reelInch' | 'paperPicks';
@@ -54,67 +53,42 @@ function PaperSelect({ value, onChange, materials, match, autoLabel, disabled }:
     };
     const matching = materials.filter(isMatch);
     const others = materials.filter(m => !isMatch(m));
-    const known = !value || value === AUTO || materials.some(m => m.id === value);
-    return (
-        <Select value={value || AUTO} onValueChange={onChange} disabled={disabled}>
-            <SelectTrigger className="h-8 w-64 text-xs" title={materials.find(m => m.id === value)?.name || autoLabel}><SelectValue /></SelectTrigger>
-            <SelectContent>
-                <SelectItem value={AUTO} className="text-xs">{autoLabel}</SelectItem>
-                {!known && <SelectItem value={value} className="text-xs text-amber-600">Removed raw material</SelectItem>}
-                {matching.length > 0 && (
-                    <SelectGroup>
-                        <SelectLabel className="text-[0.625rem]">{match?.paperType === MIXED_PAPER ? `Kraft or Virgin, ${match.gsm} gsm` : 'Same paper as designed'}</SelectLabel>
-                        {matching.map(m => <SelectItem key={m.id} value={m.id} className="text-xs">{m.name || `${m.type} ${m.size}"`}</SelectItem>)}
-                    </SelectGroup>
-                )}
-                {others.length > 0 && (
-                    <SelectGroup>
-                        <SelectLabel className="text-[0.625rem]">{match ? 'Other papers' : 'Paper raw materials'}</SelectLabel>
-                        {others.map(m => <SelectItem key={m.id} value={m.id} className="text-xs">{m.name || `${m.type} ${m.size}"`}</SelectItem>)}
-                    </SelectGroup>
-                )}
-            </SelectContent>
-        </Select>
-    );
+    const option = (m: RawMaterial): SearchOption => ({ value: m.id, label: m.name || `${m.type} ${m.size}"`, hint: m.size ? `${fmt(Number(m.size) * 25.4)} mm` : undefined });
+    const groups: SearchGroup[] = [
+        { options: [{ value: AUTO, label: autoLabel }] },
+        ...(value && value !== AUTO && !materials.some(m => m.id === value)
+            ? [{ options: [{ value, label: 'Removed raw material', tone: 'warn' as const }] }] : []),
+        { label: match?.paperType === MIXED_PAPER ? `Kraft or Virgin, ${match.gsm} gsm` : 'Same paper as designed', options: matching.map(option) },
+        { label: match ? 'Other papers' : 'Paper raw materials', options: others.map(option) },
+    ];
+    return <SearchSelect value={value || AUTO} onChange={onChange} groups={groups} placeholder={autoLabel}
+        search='Type reel size, GSM or name, e.g. 36' disabled={disabled} />;
 }
 
-/** One paper + reel choice: every layer keeps its own GSM. */
+/** One paper + reel choice: every layer keeps its own GSM. Type to search (e.g. "36"). */
 function FamilySelect({ value, onChange, families, match, gsms, autoLabel, disabled }: {
     value: string; onChange: (v: string) => void; families: PaperFamily[];
     match: { paperType: string; bf: string }; gsms: number[]; autoLabel: string; disabled?: boolean;
 }) {
     const same = (f: PaperFamily) => f.paperType === match.paperType && f.bf === match.bf;
-    const known = !value || families.some(f => f.value === value);
     const current = parseFamily(value);
-    const item = (f: PaperFamily) => {
+    const option = (f: PaperFamily): SearchOption => {
         const have = gsms.filter(g => f.gsms.includes(g)).length;
-        return (
-            <SelectItem key={f.value} value={f.value} className="text-xs">
-                {familyLabel(f)}{have < gsms.length ? ` · ${have}/${gsms.length} GSM in list` : ''}
-            </SelectItem>
-        );
+        return {
+            value: f.value,
+            label: familyLabel(f),
+            hint: `${fmt(f.reelInch * 25.4)} mm${have < gsms.length ? ` · ${have}/${gsms.length} GSM` : ''}`,
+        };
     };
-    return (
-        <Select value={value || AUTO} onValueChange={onChange} disabled={disabled}>
-            <SelectTrigger className="h-8 w-64 text-xs" title={current ? familyLabel(current) : autoLabel}><SelectValue /></SelectTrigger>
-            <SelectContent>
-                <SelectItem value={AUTO} className="text-xs">{autoLabel}</SelectItem>
-                {!known && current && <SelectItem value={value} className="text-xs text-amber-600">{familyLabel(current)} (not in list)</SelectItem>}
-                {families.some(same) && (
-                    <SelectGroup>
-                        <SelectLabel className="text-[0.625rem]">Same paper as designed ({paperName(match.paperType, match.bf)})</SelectLabel>
-                        {families.filter(same).map(item)}
-                    </SelectGroup>
-                )}
-                {families.some(f => !same(f)) && (
-                    <SelectGroup>
-                        <SelectLabel className="text-[0.625rem]">Other papers (differs from Box Designer)</SelectLabel>
-                        {families.filter(f => !same(f)).map(item)}
-                    </SelectGroup>
-                )}
-            </SelectContent>
-        </Select>
-    );
+    const groups: SearchGroup[] = [
+        { options: [{ value: AUTO, label: autoLabel }] },
+        ...(current && !families.some(f => f.value === value)
+            ? [{ options: [{ value, label: `${familyLabel(current)} (not in list)`, tone: 'warn' as const }] }] : []),
+        { label: `Same paper as designed (${paperName(match.paperType, match.bf)})`, options: families.filter(same).map(option) },
+        { label: 'Other papers (differs from Box Designer)', options: families.filter(f => !same(f)).map(f => ({ ...option(f), tone: 'warn' as const })) },
+    ];
+    return <SearchSelect value={value || AUTO} onChange={onChange} groups={groups} placeholder={autoLabel}
+        search='Type reel size or paper, e.g. 36 or 20 BF' disabled={disabled} />;
 }
 
 /** GSMs the chosen reel has no raw material for. */

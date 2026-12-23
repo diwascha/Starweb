@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue, isPaperCombination, reelOptionsFor, findRawMaterial, familyValue, paperFamilies,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue, isPaperCombination, reelOptionsFor, findRawMaterial, familyValue, paperFamilies, suggestOrderQty, poQuantity,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -116,6 +116,8 @@ const po = (status: any, qty: string, unit: string, isDraft = false) => ({
 const open = openOrderKg([po('Ordered', '500', 'KG'), po('Shipped', '1', 'Ton'), po('Delivered', '900', 'KG'), po('Ordered', '5', 'Reel'), po('Draft', '700', 'KG', true)], mats);
 check('open PO kg (ordered + shipped only)', open.kg[paperKey('KRAFT', '18 BF', 150, 15)], 1500);
 check('non-weight lines counted', open.skippedLines, 1);
+// A PO whose status moved on but still carries the old draft flag counts by its status.
+check('ordered PO with stale draft flag counts', openOrderKg([po('Ordered', '200', 'KG', true)], mats).kg[paperKey('KRAFT', '18 BF', 150, 15)], 200);
 
 // Order status report.
 const P1 = product('P1', { dimension: '300x200x150', topGsm: '150', flute1Gsm: '120', bottomGsm: '150' }, { partyName: 'Acme' });
@@ -266,6 +268,18 @@ check('accessory slot listed', analyzeProductPaper(C).accessories.map(a => a.slo
 check('accessory uses chosen reel', accPick.papers.filter(p => p.reelInch === 24.5).map(p => p.gsm), [100, 120]);
 check('accessory kg unchanged', accPick.totals.netKg, 10 * (boxKgC + accKg));
 check('families from raw materials', paperFamilies(mL).map(f => f.value), ['fam:KRAFT|18 BF|15', 'fam:KRAFT|18 BF|16', 'fam:KRAFT|18 BF|24.5', 'fam:VIRGIN||15']);
+
+// Ordering in tons.
+check('427 kg -> 1 t (full ton)', suggestOrderQty(427, 'ton', 'one'), 1);
+check('427 kg -> 0.5 t (half ton)', suggestOrderQty(427, 'ton', 'half'), 0.5);
+check('527 kg -> 1 t (half ton)', suggestOrderQty(527, 'ton', 'half'), 1);
+check('427 kg exact t', suggestOrderQty(427, 'ton', 'exact'), 0.427);
+check('1000 kg -> 1 t, not 2', suggestOrderQty(1000, 'ton', 'one'), 1);
+check('kg rounds up', suggestOrderQty(426.2, 'kg', 'one'), 427);
+check('ton order with ton unit', poQuantity(['KG', 'Ton.'], 2, 'ton'), { quantity: '2', unit: 'Ton.' });
+check('ton order, material only in kg', poQuantity(['KG'], 1.5, 'ton'), { quantity: '1500', unit: 'KG' });
+check('kg order, material only in ton', poQuantity(['TON'], 427, 'kg'), { quantity: '0.427', unit: 'TON' });
+check('no weight unit', poQuantity(['Reel'], 1, 'ton'), null);
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

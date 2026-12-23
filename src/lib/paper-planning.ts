@@ -568,7 +568,7 @@ export const openOrderKg = (orders: PurchaseOrder[], materials: RawMaterial[]) =
     const kg: Record<string, number> = {};
     let skippedLines = 0;
     orders
-        .filter(po => !po.isDraft && OPEN_PO_STATUSES.includes(po.status))
+        .filter(po => OPEN_PO_STATUSES.includes(po.status))
         .forEach(po => (po.items || []).forEach(item => {
             const material = byId.get(item.rawMaterialId);
             const key = rawMaterialPaperKey(material || { type: item.rawMaterialType, size: item.size, gsm: item.gsm, bf: item.bf });
@@ -793,3 +793,36 @@ export const lineIssue = (line: Pick<PaperLine, 'paperType' | 'reelInch'>): stri
 };
 
 export const reelText = (inch: number) => (inch > 0 ? formatInch(inch) : 'Reel not set');
+
+// --- Ordering in tons or kg ---------------------------------------------------
+
+export type OrderUnit = 'ton' | 'kg';
+/** Ton orders: exact, up to the next half ton, or up to the next full ton. */
+export type OrderRounding = 'exact' | 'half' | 'one';
+
+const round3 = (n: number) => Number(n.toFixed(3));
+
+/** Suggested order quantity, in the order unit, for a paper need in kg. */
+export const suggestOrderQty = (needKg: number, unit: OrderUnit, rounding: OrderRounding): number => {
+    if (needKg <= 0) return 0;
+    if (unit === 'kg') return Math.ceil(needKg - 1e-9);
+    const t = needKg / 1000;
+    if (rounding === 'one') return Math.ceil(t - 1e-9);
+    if (rounding === 'half') return Math.ceil(t * 2 - 1e-9) / 2;
+    return Math.ceil(t * 1000 - 1e-9) / 1000;
+};
+
+/**
+ * PO quantity and unit for one line. Uses the material's ton unit for a ton
+ * order and its kg unit for a kg order; if it only has the other one, the
+ * quantity is converted. Null when the material has no weight unit at all.
+ */
+export const poQuantity = (units: string[], qty: number, unit: OrderUnit): { quantity: string; unit: string } | null => {
+    const kgUnit = units.find(u => lineKg(1, u) === 1);
+    const tonUnit = units.find(u => lineKg(1, u) === 1000);
+    const kgs = unit === 'ton' ? qty * 1000 : qty;
+    if (unit === 'ton' && tonUnit) return { quantity: String(round3(qty)), unit: tonUnit };
+    if (kgUnit) return { quantity: String(round3(kgs)), unit: kgUnit };
+    if (tonUnit) return { quantity: String(round3(kgs / 1000)), unit: tonUnit };
+    return null;
+};

@@ -216,6 +216,8 @@ export default function PurchaseOrdersListPage() {
     try {
       const updateData: any = { 
         status, 
+        // Keep the draft flag in step with the status (it was left at true).
+        isDraft: status === 'Draft',
         lastModifiedBy: user?.username || 'Administrator'
       };
       
