@@ -29,7 +29,7 @@ import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { useOwnershipScope } from '@/hooks/use-ownership-scope';
 import { OrderStatusReport } from './_components/order-status-report';
-import { OrdersStockTab, PaperTab, type SavedField } from './_components/plan-tables';
+import { OrdersStockTab, PaperStockTab, PaperTab, type SavedField } from './_components/plan-tables';
 import { HistoryTab } from './_components/history-tab';
 import { ConvertPoDialog } from './_components/convert-po-dialog';
 import { fmt, kg } from './_components/shared';
@@ -289,6 +289,7 @@ export default function PaperPlanningPage() {
                 <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
                     <TabsList className="w-full justify-start overflow-x-auto md:w-auto">
                         <TabsTrigger value="orders">Orders &amp; stock</TabsTrigger>
+                        <TabsTrigger value="paperstock">Paper stock</TabsTrigger>
                         <TabsTrigger value="paper">Paper to order{result.papers.some(p => p.needKg > 0) ? ` (${result.papers.filter(p => p.needKg > 0).length})` : ''}</TabsTrigger>
                         <TabsTrigger value="history">History</TabsTrigger>
                     </TabsList>
@@ -329,8 +330,11 @@ export default function PaperPlanningPage() {
                     )}
                 </div>
                 <TabsContent value="orders" className="mt-3">
-                    <OrdersStockTab rows={visibleRows} result={result} canEdit={canEdit} loading={products.length === 0} materials={paperMaterials}
+                    <OrdersStockTab rows={visibleRows} result={result} canEdit={canEdit} loading={products.length === 0} materials={paperMaterials} stock={draft.paperStock}
                         updateRow={updateRow} setPick={setPick} removeRow={removeRow} forget={forget} />
+                </TabsContent>
+                <TabsContent value="paperstock" className="mt-3">
+                    <PaperStockTab materials={paperMaterials} result={result} draft={draft} canEdit={canEdit} onStock={setStock} />
                 </TabsContent>
                 <TabsContent value="paper" className="mt-3">
                     <PaperTab result={result} draft={draft} canEdit={canEdit} canCreatePo={canCreatePo} dirty={dirty}

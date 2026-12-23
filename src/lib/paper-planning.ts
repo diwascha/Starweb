@@ -83,6 +83,10 @@ export interface PaperNeed {
     /** Box layers only: the layer this need is (`L1` = outer, ...), which
      *  is what a paper choice attaches to. Accessories have none. */
     slot?: string;
+    /** Deckle of the sheet this paper is for, mm. */
+    deckleMm?: number;
+    /** True when the reel width was set by hand (not from the deckle). */
+    reelFixed?: boolean;
 }
 
 /** An accessory's papers; one paper/reel choice covers the whole accessory. */
@@ -214,14 +218,14 @@ const itemNeeds = (item: Record<string, unknown>, part: string, reelOverride: nu
             // The box itself keeps one need per layer, so Outer, Flute and
             // Inner can each be given their own paper; accessories are summed.
             if (perLayer) {
-                needs.push({ key, paperType, bf, gsm: l.gsm, reelInch: reel, kgPerBox: kg, part, roles: [l.roleLabel], slot: `L${l.position}` });
+                needs.push({ key, paperType, bf, gsm: l.gsm, reelInch: reel, kgPerBox: kg, part, roles: [l.roleLabel], slot: `L${l.position}`, deckleMm: deckle, reelFixed: !!(reelOverride && reelOverride > 0) });
                 return;
             }
             const same = needs.find(n => n.key === key);
             if (same) {
                 same.kgPerBox += kg;
                 if (!same.roles.includes(l.roleLabel)) same.roles.push(l.roleLabel);
-            } else needs.push({ key, paperType, bf, gsm: l.gsm, reelInch: reel, kgPerBox: kg, part, roles: [l.roleLabel] });
+            } else needs.push({ key, paperType, bf, gsm: l.gsm, reelInch: reel, kgPerBox: kg, part, roles: [l.roleLabel], deckleMm: deckle, reelFixed: !!(reelOverride && reelOverride > 0) });
         });
     }
     return { geometry, wastage, deckle, autoReel, reel, needs };
@@ -345,6 +349,8 @@ export interface PlanRowResult {
     boxKg?: number;
     /** kg per box straight from the Box Designer data, before any choice. */
     designKg?: number;
+    /** Information (not problems), e.g. which stocked reel Auto picked. */
+    notes?: string[];
     weightTyped?: boolean;
     totalQty: number;
     netBoxes: number;
@@ -439,6 +445,8 @@ export const computePlan = (
         let usedKgPerBox = 0;
         let rowKg = 0;
         const warn = (w: string) => { if (!paper.warnings.includes(w)) paper.warnings.push(w); };
+        const notes: string[] = [];
+        const note = (t: string) => { if (!notes.includes(t)) notes.push(t); };
 
         if (paper.hasDesign) {
             // A typed weight scales every paper by the same factor, so the
@@ -475,7 +483,16 @@ export const computePlan = (
                             ? 'Mixed paper (VIRGIN & KRAFT): choose Virgin or Kraft for each layer.'
                             : `Accessory "${n.part}" is Mixed paper: choose its paper.`);
                     }
-                    rowKg += addNeed(n, netBoxes * kgPerBox, usedName, counts);
+                    // Auto: use a reel of this paper that is in stock, if one
+                    // is wide enough for the deckle (the narrowest such reel).
+                    const stocked = !n.reelFixed && n.paperType !== MIXED_PAPER
+                        ? stockedReelFor(plan.paperStock, n.paperType, n.bf, n.gsm, n.deckleMm || 0) : null;
+                    if (stocked && stocked !== n.reelInch) {
+                        note(`Auto from stock: ${n.gsm} gsm on ${formatInch(stocked)} reel${isBox ? '' : ` (${n.part})`}`);
+                        rowKg += addNeed({ ...n, reelInch: stocked }, netBoxes * kgPerBox, usedName, counts);
+                    } else {
+                        rowKg += addNeed(n, netBoxes * kgPerBox, usedName, counts);
+                    }
                 }
                 usedKgPerBox += kgPerBox;
             });
@@ -500,7 +517,7 @@ export const computePlan = (
         }
 
         return {
-            input, product, paper, eff, boxKg: usedKgPerBox || boxKg, designKg: paper.boxKg,
+            input, product, paper, eff, notes, boxKg: usedKgPerBox || boxKg, designKg: paper.boxKg,
             weightTyped: typed > 0, totalQty, netBoxes, surplusBoxes, netKg: rowKg,
         };
     });
@@ -783,6 +800,23 @@ export const paperFamilies = (materials: RawMaterial[]): PaperFamily[] => {
 
 export const familyLabel = (f: { paperType: string; bf: string; reelInch: number }) =>
     `${paperName(f.paperType, f.bf)} · ${formatInch(f.reelInch)} reel`;
+
+/**
+ * The narrowest reel of this paper that is in stock and at least as wide
+ * as the deckle; null when none is. Used by Auto, so paper already in the
+ * store is used before new paper is bought.
+ */
+export const stockedReelFor = (
+    paperStock: Record<string, number> | undefined, paperType: string, bf: string, gsm: number, deckleMm: number,
+): number | null => {
+    const prefix = `${paperType}|${bf}|${gsm}|`;
+    const reels = Object.entries(paperStock || {})
+        .filter(([k, kgs]) => k.startsWith(prefix) && num(kgs) > 0)
+        .map(([k]) => num(k.slice(prefix.length)))
+        .filter(r => r > 0 && (deckleMm <= 0 || r * MM_PER_INCH >= deckleMm - 1e-6))
+        .sort((a, b) => a - b);
+    return reels[0] ?? null;
+};
 
 /** Why a paper line can't be ordered yet, or null when it can. */
 export const lineIssue = (line: Pick<PaperLine, 'paperType' | 'reelInch'>): string | null => {

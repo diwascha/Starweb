@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue, isPaperCombination, reelOptionsFor, findRawMaterial, familyValue, paperFamilies, suggestOrderQty, poQuantity,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue, isPaperCombination, reelOptionsFor, findRawMaterial, familyValue, paperFamilies, suggestOrderQty, poQuantity, stockedReelFor,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -280,6 +280,21 @@ check('ton order with ton unit', poQuantity(['KG', 'Ton.'], 2, 'ton'), { quantit
 check('ton order, material only in kg', poQuantity(['KG'], 1.5, 'ton'), { quantity: '1500', unit: 'KG' });
 check('kg order, material only in ton', poQuantity(['TON'], 427, 'kg'), { quantity: '0.427', unit: 'TON' });
 check('no weight unit', poQuantity(['Reel'], 1, 'ton'), null);
+
+// Auto picks a reel that is in stock (narrowest one wide enough for the deckle).
+const stockMap = {
+    [paperKey('KRAFT', '18 BF', 150, 14)]: 500,   // narrower than deckle 370 mm (14.57"): never used
+    [paperKey('KRAFT', '18 BF', 150, 36)]: 800,
+    [paperKey('KRAFT', '18 BF', 150, 24.5)]: 300,
+};
+const auto = computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0 }], paperStock: stockMap }, [A], {}, mN);
+check('auto: liner from stocked 24.5 (narrowest wide enough)', auto.papers.find(p => p.gsm === 150)!.reelInch, 24.5);
+check('auto: flute without stock stays on deckle reel', auto.papers.find(p => p.gsm === 120)!.reelInch, 15);
+check('auto: stock subtracted', auto.papers.find(p => p.gsm === 150)!.needKg, Math.max(0, 100 * linerKg - 300));
+check('auto: note shown', auto.rows[0].notes, ['Auto from stock: 150 gsm on 24.5" reel']);
+check('auto: explicit choice beats stock', computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0, paperPicks: { ALL: familyValue('KRAFT', '18 BF', 15) } }], paperStock: stockMap }, [A], {}, mN).papers.find(p => p.gsm === 150)!.reelInch, 15);
+check('auto: zero stock ignored', stockedReelFor({ [paperKey('KRAFT', '18 BF', 150, 20)]: 0 }, 'KRAFT', '18 BF', 150, 370), null);
+check('auto: totals still reconcile', auto.totals.netKg, sumPapers(auto));
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

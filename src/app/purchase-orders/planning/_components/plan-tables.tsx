@@ -1,10 +1,11 @@
 'use client';
 
-import { useMemo } from 'react';
-import { AlertTriangle, Check, Info, Plus, ShoppingCart, Trash2, X } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { AlertTriangle, Check, Info, Plus, Search, ShoppingCart, Trash2, X } from 'lucide-react';
+import { Input } from '@/components/ui/input';
 import type { RawMaterial } from '@/lib/types';
 import {
-    customerOf, familyLabel, familyValue, findRawMaterial, formatInch, isPaperCombination, lineIssue, paperFamilies, paperLabel, paperName, parseFamily, reelText, rawMaterialPaperKey, REMOVED, slotKey,
+    customerOf, familyLabel, familyValue, findRawMaterial, formatInch, isPaperCombination, lineIssue, paperFamilies, paperKey, paperLabel, paperName, parseFamily, reelText, rawMaterialPaperKey, REMOVED, slotKey, UNSPECIFIED,
     type PaperFamily,
     type PaperPlan, type PaperSlot, type PlanResult, type PlanRowInput, type PlanRowResult,
 } from '@/lib/paper-planning';
@@ -66,9 +67,10 @@ function PaperSelect({ value, onChange, materials, match, autoLabel, disabled }:
 }
 
 /** One paper + reel choice: every layer keeps its own GSM. Type to search (e.g. "36"). */
-function FamilySelect({ value, onChange, families, match, gsms, autoLabel, disabled }: {
+function FamilySelect({ value, onChange, families, match, gsms, autoLabel, disabled, stock }: {
     value: string; onChange: (v: string) => void; families: PaperFamily[];
     match: { paperType: string; bf: string }; gsms: number[]; autoLabel: string; disabled?: boolean;
+    stock: Record<string, number>;
 }) {
     const same = (f: PaperFamily) => f.paperType === match.paperType && f.bf === match.bf;
     const current = parseFamily(value);
@@ -77,7 +79,10 @@ function FamilySelect({ value, onChange, families, match, gsms, autoLabel, disab
         return {
             value: f.value,
             label: familyLabel(f),
-            hint: `${fmt(f.reelInch * 25.4)} mm${have < gsms.length ? ` · ${have}/${gsms.length} GSM` : ''}`,
+            hint: (() => {
+                const inStock = gsms.reduce((t, g) => t + (Number(stock[paperKey(f.paperType, f.bf, g, f.reelInch)]) || 0), 0);
+                return `${fmt(f.reelInch * 25.4)} mm${have < gsms.length ? ` · ${have}/${gsms.length} GSM` : ''}${inStock > 0 ? ` · ${fmt(inStock)} kg in stock` : ''}`;
+            })(),
         };
     };
     const groups: SearchGroup[] = [
@@ -100,8 +105,8 @@ function MissingGsm({ value, families, gsms }: { value: string; families: PaperF
     ) : null;
 }
 
-function PaperCell({ r, i, materials, families, canEdit, setPick, updateRow, forget }: {
-    r: PlanRowResult; i: number; materials: RawMaterial[]; families: PaperFamily[]; canEdit: boolean;
+function PaperCell({ r, i, materials, families, stock, canEdit, setPick, updateRow, forget }: {
+    r: PlanRowResult; i: number; materials: RawMaterial[]; families: PaperFamily[]; stock: Record<string, number>; canEdit: boolean;
     setPick: (i: number, slot: string, id: string) => void;
     updateRow: (i: number, patch: Partial<PlanRowInput>) => void;
     forget: (productId: string, field: SavedField, slot?: string) => void;
@@ -139,8 +144,8 @@ function PaperCell({ r, i, materials, families, canEdit, setPick, updateRow, for
                     <div className="flex items-center gap-1 text-[0.625rem] text-muted-foreground">
                         <span className="font-semibold truncate max-w-[140px]" title={acc.name}>{acc.name}</span> · {paperName(a0.paperType, a0.bf)} · {acc.papers.map(x => x.gsm).join('/')} gsm {saved(acc.slot)}
                     </div>
-                    <FamilySelect value={valueOf(acc.slot)} onChange={pick(acc.slot)} families={families} match={a0} gsms={accGsms}
-                        autoLabel={`Auto: deckle ${fmt(acc.deckleMm)} mm → ${reelText(acc.autoReelInch)}`} disabled={!canEdit} />
+                    <FamilySelect stock={stock} value={valueOf(acc.slot)} onChange={pick(acc.slot)} families={families} match={a0} gsms={accGsms}
+                        autoLabel={`Auto: stocked reel, else deckle ${fmt(acc.deckleMm)} mm → ${reelText(acc.autoReelInch)}`} disabled={!canEdit} />
                     <MissingGsm value={valueOf(acc.slot)} families={families} gsms={accGsms} />
                 </div>
             ) : null;
@@ -161,8 +166,8 @@ function PaperCell({ r, i, materials, families, canEdit, setPick, updateRow, for
                             <span className="font-semibold">All layers</span> · {paperName(first.paperType, first.bf)} · {p.slots.map(sl => sl.gsm).join('/')} gsm {saved('ALL')}
                             {eff.fromSaved.reel && <SavedTag canEdit={canEdit} onForget={() => forget(r.input.productId, 'reelInch')} />}
                         </div>
-                        <FamilySelect value={boxValue} onChange={choose} families={families} match={first} gsms={gsms}
-                            autoLabel={`Auto: as designed @ ${reelText(p.reelInch)}`} disabled={!canEdit} />
+                        <FamilySelect stock={stock} value={boxValue} onChange={choose} families={families} match={first} gsms={gsms}
+                            autoLabel={`Auto: stocked reel, else deckle → ${reelText(p.reelInch)}`} disabled={!canEdit} />
                         <MissingGsm value={boxValue} families={families} gsms={gsms} />
                         {canEdit && (
                             <button type="button" className="text-[0.625rem] text-blue-600 underline" onClick={() => updateRow(i, { perLayer: true })}>
@@ -234,8 +239,8 @@ function PaperCell({ r, i, materials, families, canEdit, setPick, updateRow, for
 
 // --- Orders & box stock ------------------------------------------------------
 
-export function OrdersStockTab({ rows, result, canEdit, loading, materials, updateRow, setPick, removeRow, forget }: {
-    rows: Indexed[]; result: PlanResult; canEdit: boolean; loading: boolean; materials: RawMaterial[];
+export function OrdersStockTab({ rows, result, canEdit, loading, materials, stock, updateRow, setPick, removeRow, forget }: {
+    rows: Indexed[]; result: PlanResult; canEdit: boolean; loading: boolean; materials: RawMaterial[]; stock: Record<string, number>;
     updateRow: (i: number, patch: Partial<PlanRowInput>) => void;
     setPick: (i: number, slot: string, id: string) => void;
     removeRow: (i: number) => void;
@@ -283,6 +288,9 @@ export function OrdersStockTab({ rows, result, canEdit, loading, materials, upda
                                     {p?.warnings.map(w => (
                                         <div key={w} className="flex items-start gap-1 text-[0.625rem] text-amber-600 whitespace-normal"><AlertTriangle className="mt-px h-3 w-3 shrink-0" />{w}</div>
                                     ))}
+                                    {r.notes?.map(n => (
+                                        <div key={n} className="flex items-start gap-1 text-[0.625rem] text-blue-600 whitespace-normal"><Check className="mt-px h-3 w-3 shrink-0" />{n}</div>
+                                    ))}
                                 </TableCell>
                                 <TableCell className="text-right">
                                     <div className="flex items-center justify-end gap-1">
@@ -319,7 +327,7 @@ export function OrdersStockTab({ rows, result, canEdit, loading, materials, upda
                                     {eff?.fromSaved.deckle && <SavedTag canEdit={canEdit} onForget={() => forget(r.input.productId, 'deckleMm')} />}
                                 </TableCell>
                                 <TableCell>
-                                    <PaperCell r={r} i={i} materials={materials} families={families} canEdit={canEdit} setPick={setPick} updateRow={updateRow} forget={forget} />
+                                    <PaperCell r={r} i={i} materials={materials} families={families} stock={stock} canEdit={canEdit} setPick={setPick} updateRow={updateRow} forget={forget} />
                                 </TableCell>
                                 <TableCell className="text-right"><NumCell value={r.input.pendingQty} disabled={!canEdit} onChange={v => updateRow(i, { pendingQty: v })} className="ml-auto" /></TableCell>
                                 <TableCell className="text-right"><NumCell value={r.input.newQty} disabled={!canEdit} onChange={v => updateRow(i, { newQty: v })} className="ml-auto" /></TableCell>
@@ -453,6 +461,94 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
                             </TableRow>
                         </TableFooter>
                     )}
+                </Table>
+            </div>
+        </div>
+    );
+}
+
+// --- Paper stock ---------------------------------------------------------------
+
+/**
+ * Every paper reel in the store, like box stock: type what is on hand. It is
+ * used before new paper is bought, and Auto picks a stocked reel when one is
+ * wide enough.
+ */
+export function PaperStockTab({ materials, result, draft, canEdit, onStock }: {
+    materials: RawMaterial[]; result: PlanResult; draft: PaperPlan; canEdit: boolean;
+    onStock: (key: string, kg: number) => void;
+}) {
+    const [q, setQ] = useState('');
+    const rows = useMemo(() => {
+        const map = new Map<string, { key: string; paperType: string; bf: string; gsm: number; reelInch: number; name?: string }>();
+        const add = (key: string, name?: string) => {
+            const [paperType, bf, gsm, reel] = key.split('|');
+            if (!paperType || paperType === UNSPECIFIED || paperType === MIXED_PAPER || !(Number(reel) > 0)) return;
+            const prev = map.get(key);
+            map.set(key, { key, paperType, bf, gsm: Number(gsm), reelInch: Number(reel), name: prev?.name || name });
+        };
+        materials.forEach(m => { const k = rawMaterialPaperKey(m); if (k) add(k, m.name); });
+        Object.entries(draft.paperStock || {}).forEach(([k, v]) => { if (Number(v) > 0) add(k); });
+        result.papers.forEach(p => add(p.key));
+        return Array.from(map.values()).sort((a, b) =>
+            a.paperType.localeCompare(b.paperType) || a.bf.localeCompare(b.bf) || a.gsm - b.gsm || a.reelInch - b.reelInch);
+    }, [materials, draft.paperStock, result.papers]);
+    const required = useMemo(() => new Map(result.papers.map(p => [p.key, p.requiredKg])), [result.papers]);
+    const term = q.trim().toLowerCase();
+    const visible = rows.filter(r => !term || `${paperLabel(r)} ${formatInch(r.reelInch)} ${r.reelInch} ${r.name || ''}`.toLowerCase().includes(term));
+    const totalStock = rows.reduce((t, r) => t + (Number(draft.paperStock[r.key]) || 0), 0);
+    const totalReq = rows.reduce((t, r) => t + (required.get(r.key) || 0), 0);
+    return (
+        <div className="space-y-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <p className="text-xs text-muted-foreground">
+                    Type the kg on hand for each reel. Stock is used before new paper is bought, and <b>Auto</b> picks a stocked reel that is wide enough for the deckle.
+                </p>
+                <div className="relative">
+                    <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
+                    <Input value={q} onChange={e => setQ(e.target.value)} placeholder='Search e.g. 36 or 120 gsm' className="h-9 w-64 pl-8" />
+                </div>
+            </div>
+            <div className={TABLE_BOX}>
+                <Table className="min-w-[820px]">
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead>Paper</TableHead>
+                            <TableHead>Reel</TableHead>
+                            <TableHead>Raw material</TableHead>
+                            <TableHead className="text-right">In stock (kg)</TableHead>
+                            <TableHead className="text-right">Required this month (kg)</TableHead>
+                            <TableHead className="text-right">Left after plan (kg)</TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                        {visible.length === 0 && <Empty cols={6} text="No paper reels. Add paper raw materials first." />}
+                        {visible.map(r => {
+                            const stock = Number(draft.paperStock[r.key]) || 0;
+                            const req = required.get(r.key) || 0;
+                            const left = stock - req;
+                            return (
+                                <TableRow key={r.key} className={cn(stock === 0 && req === 0 && 'text-muted-foreground')}>
+                                    <TableCell className="font-medium">{paperLabel(r)}</TableCell>
+                                    <TableCell className="font-mono text-xs whitespace-nowrap">{formatInch(r.reelInch)} <span className="text-muted-foreground">({fmt(r.reelInch * 25.4)} mm)</span></TableCell>
+                                    <TableCell className="text-xs text-muted-foreground">{r.name || <span className="text-amber-600">not in Raw Materials</span>}</TableCell>
+                                    <TableCell className="text-right"><NumCell value={stock} step="0.01" disabled={!canEdit} onChange={v => onStock(r.key, v)} className="ml-auto" /></TableCell>
+                                    <TableCell className="text-right font-mono text-xs">{req ? kg(req) : '—'}</TableCell>
+                                    <TableCell className={cn('text-right font-mono text-xs', left < 0 ? 'text-red-600' : left > 0 ? 'text-emerald-600' : '')}>
+                                        {stock || req ? kg(left) : '—'}
+                                    </TableCell>
+                                </TableRow>
+                            );
+                        })}
+                    </TableBody>
+                    <TableFooter>
+                        <TableRow className="font-semibold">
+                            <TableCell colSpan={3}>Total ({rows.length} reels)</TableCell>
+                            <TableCell className="text-right font-mono text-xs">{kg(totalStock)}</TableCell>
+                            <TableCell className="text-right font-mono text-xs">{kg(totalReq)}</TableCell>
+                            <TableCell className="text-right font-mono text-xs">{kg(totalStock - totalReq)}</TableCell>
+                        </TableRow>
+                    </TableFooter>
                 </Table>
             </div>
         </div>
