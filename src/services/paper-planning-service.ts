@@ -1,19 +1,25 @@
 import { getFirebase } from '@/lib/firebase';
 import { reportWriteFailure } from '@/lib/write-reporting';
 import { deepStripUndefined } from '@/lib/service-utils';
-import { doc, onSnapshot, setDoc } from 'firebase/firestore';
+import { collection, doc, getDoc, onSnapshot, setDoc } from 'firebase/firestore';
 import { COLLECTIONS } from '@/lib/constants';
-import type { PaperPlan } from '@/lib/paper-planning';
+import type { PaperPlan, PlanMonth, PlanSnapshot } from '@/lib/paper-planning';
 import { errorEmitter } from '@/firebase/error-emitter';
 import { FirestorePermissionError } from '@/firebase/errors';
 
 /**
- * The paper planning sheet is one shared working document: everyone edits the
- * same list of orders and stock, like the Excel sheet it replaces.
+ * One document per planning month (Nepali calendar): `month-2083-09`.
+ * Everyone edits the same month sheet, like the Excel file it replaces, and
+ * past months stay as they were saved for review and comparison.
+ *
+ * `current` is the single sheet from before months existed. It is only read,
+ * to offer it as the starting point of a month.
  */
-const CURRENT_ID = 'current';
+const LEGACY_ID = 'current';
+const MONTH_PREFIX = 'month-';
 
-const currentRef = () => doc(getFirebase().db, COLLECTIONS.PAPER_PLANNING, CURRENT_ID);
+const col = () => collection(getFirebase().db, COLLECTIONS.PAPER_PLANNING);
+const monthRef = (m: PlanMonth) => doc(col(), `${MONTH_PREFIX}${m}`);
 
 type Raw = Record<string, unknown>;
 
@@ -31,34 +37,57 @@ const toPlan = (data: Raw | undefined): PaperPlan => ({
     paperStock: data?.paperStock && typeof data.paperStock === 'object' ? data.paperStock as Record<string, number> : {},
     updatedAt: typeof data?.updatedAt === 'string' ? data.updatedAt : undefined,
     updatedBy: typeof data?.updatedBy === 'string' ? data.updatedBy : undefined,
+    snapshot: data?.snapshot && typeof data.snapshot === 'object' ? data.snapshot as PlanSnapshot : undefined,
 });
 
-export const onPaperPlanUpdate = (callback: (plan: PaperPlan) => void): () => void =>
-    onSnapshot(currentRef(),
-        snap => callback(toPlan(snap.exists() ? snap.data() : {})),
-        error => {
-            if (error.code === 'permission-denied') {
-                errorEmitter.emit('permission-error', new FirestorePermissionError({
-                    path: `${COLLECTIONS.PAPER_PLANNING}/${CURRENT_ID}`,
-                    operation: 'get',
-                }));
-            }
-        }
-    );
+const reportDenied = (path: string, operation: 'get' | 'list') => (error: { code: string }) => {
+    if (error.code === 'permission-denied') {
+        errorEmitter.emit('permission-error', new FirestorePermissionError({ path, operation }));
+    }
+};
 
-export const savePaperPlan = (plan: PaperPlan, updatedBy: string) => {
-    const ref = currentRef();
+/** One month's sheet; `null` when that month has not been started. */
+export const onPlanMonthUpdate = (m: PlanMonth, callback: (plan: PaperPlan | null) => void): () => void =>
+    onSnapshot(monthRef(m),
+        snap => callback(snap.exists() ? toPlan(snap.data()) : null),
+        reportDenied(`${COLLECTIONS.PAPER_PLANNING}/${MONTH_PREFIX}${m}`, 'get'));
+
+/** Every saved month, newest first. */
+export const onPlanMonthsUpdate = (callback: (months: { month: PlanMonth; plan: PaperPlan }[]) => void): () => void =>
+    onSnapshot(col(),
+        snap => callback(
+            snap.docs
+                .filter(d => d.id.startsWith(MONTH_PREFIX))
+                .map(d => ({ month: d.id.slice(MONTH_PREFIX.length), plan: toPlan(d.data()) }))
+                .sort((a, b) => b.month.localeCompare(a.month))
+        ),
+        reportDenied(COLLECTIONS.PAPER_PLANNING, 'list'));
+
+/** The pre-months sheet, if there is one. */
+export const getLegacyPlan = async (): Promise<PaperPlan | null> => {
+    try {
+        const snap = await getDoc(doc(col(), LEGACY_ID));
+        return snap.exists() ? toPlan(snap.data()) : null;
+    } catch {
+        return null;
+    }
+};
+
+export const savePlanMonth = (m: PlanMonth, plan: PaperPlan, snapshot: PlanSnapshot, updatedBy: string) => {
+    const ref = monthRef(m);
     // Zero stock entries are dropped so the map doesn't grow forever.
     const paperStock = Object.fromEntries(
         Object.entries(plan.paperStock || {}).filter(([, kg]) => Number(kg) > 0)
     );
     const payload = deepStripUndefined({
+        month: m,
         rows: plan.rows.map(r => ({
             ...r,
             reelInch: r.reelInch && r.reelInch > 0 ? r.reelInch : null,
             weightKg: r.weightKg && r.weightKg > 0 ? r.weightKg : null,
         })),
         paperStock,
+        snapshot,
         updatedAt: new Date().toISOString(),
         updatedBy,
     });

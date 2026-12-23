@@ -217,14 +217,22 @@ export function PurchaseOrderForm({ poToEdit }: PurchaseOrderFormProps) {
     } catch { /* storage blocked */ }
     if (!raw) return;
     try {
-      const items = JSON.parse(raw)?.items;
+      const parsed = JSON.parse(raw);
+      const items = parsed?.items;
+      const party = parsed?.party;
+      if (party && typeof party.partyId === 'string' && party.partyId) {
+        form.setValue('partyId', party.partyId);
+        form.setValue('companyName', String(party.companyName || ''));
+        form.setValue('companyAddress', String(party.companyAddress || ''));
+        form.setValue('panNumber', String(party.panNumber || ''));
+      }
       if (Array.isArray(items) && items.length) {
         form.setValue('items', (items as Record<string, unknown>[]).map(i => ({
           rawMaterialId: String(i.rawMaterialId || ''), rawMaterialName: String(i.rawMaterialName || ''),
           rawMaterialType: String(i.rawMaterialType || ''), size: String(i.size || ''), gsm: String(i.gsm || ''),
           bf: String(i.bf || ''), quantity: String(i.quantity || ''), unit: String(i.unit || ''),
         })));
-        toast({ title: `${items.length} paper line(s) added from Paper Planning`, description: 'Choose the supplier and check the quantities before saving.' });
+        toast({ title: `${items.length} paper line(s) added from Paper Planning`, description: party?.partyId ? 'Check the quantities before saving.' : 'Choose the supplier and check the quantities before saving.' });
       }
     } catch { /* ignore a malformed hand-over */ }
   // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -131,6 +131,33 @@ check('acme rows only', acme.map(r => r.productName), ['P1', 'P2']);
 check('ready capped at order', [acme[0].readyQty, acme[0].inProgressQty, acme[0].status], [150, 0, 'Ready to dispatch']);
 check('partly ready', [acme[1].readyQty, acme[1].inProgressQty, acme[1].status], [30, 70, 'Partly ready']);
 check('all customers', orderStatusRows(st, null).map(r => r.status), ['Ready to dispatch', 'Partly ready', 'In production']);
+
+// Months.
+check('month key', monthKey(2083, 8), '2083-09');
+check('shift back over year', shiftMonth('2083-01', -1), '2082-12');
+check('shift forward over year', shiftMonth('2082-12', 1), '2083-01');
+check('month label', monthLabel('2083-01'), 'Baishakh 2083');
+
+// Start from another month.
+const src = { rows: [{ productId: 'A', pendingQty: 5, newQty: 6, boxStock: 7, reelInch: 24.5, weightKg: 1.2 }], paperStock: { k: 9 } };
+check('products only', startFrom(src, false), { rows: [{ productId: 'A', pendingQty: 0, newQty: 0, boxStock: 0, reelInch: 24.5, weightKg: 1.2 }], paperStock: {} });
+check('with quantities', startFrom(src, true).rows[0].boxStock, 7);
+
+// Snapshot + compare.
+const snapA = snapshotOf(st);
+const snapB = snapshotOf(computePlan({ rows: [{ productId: 'P1', pendingQty: 50, newQty: 0, boxStock: 0 }], paperStock: {} }, [P1, P2, P3]));
+const cmp = compareSnapshots(snapA, snapB);
+check('compare P1 diff', cmp.products.find(l => l.key === 'P1')!.diff, 100);
+check('compare P3 only in A', [cmp.products.find(l => l.key === 'P3')!.a, cmp.products.find(l => l.key === 'P3')!.b], [10, 0]);
+check('snapshot ready', snapA.rows.find(r => r.productId === 'P2')!.readyQty, 30);
+
+// A raw material created for a line matches that line.
+const lineK = { key: paperKey('KRAFT', '18 BF', 120, 24.5), paperType: 'KRAFT', bf: '18 BF', gsm: 120, reelInch: 24.5 };
+const created = rawMaterialForLine(lineK);
+check('created material name', created.name, 'Kraft Paper - 24.5 inch - 120 GSM - 18 BF');
+check('created material matches line', rawMaterialPaperKey(created), lineK.key);
+const lineV = { key: paperKey('VIRGIN', '', 150, 33), paperType: 'VIRGIN', bf: '', gsm: 150, reelInch: 33 };
+check('virgin material matches line', rawMaterialPaperKey(rawMaterialForLine(lineV)), lineV.key);
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

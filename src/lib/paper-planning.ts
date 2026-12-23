@@ -28,6 +28,7 @@ import type { Product, PurchaseOrder, RawMaterial } from './types';
 import { calculateLayers, deriveLayers, resolveGeometry } from './box-engine';
 import type { RateContext } from './box-engine';
 import { normalizeBF } from './utils';
+import { NEPALI_MONTHS } from './constants';
 
 /** One row as the user enters it. */
 export interface PlanRowInput {
@@ -49,6 +50,9 @@ export interface PaperPlan {
     paperStock: Record<string, number>;
     updatedAt?: string;
     updatedBy?: string;
+    /** Results frozen at the last save, so a past month reads the same later
+     *  even after products, weights or rates change. */
+    snapshot?: PlanSnapshot;
 }
 
 /** One paper a single box needs. */
@@ -397,3 +401,102 @@ export const orderStatusRows = (result: PlanResult, customer: string | null): Or
                 status: inProgress === 0 ? 'Ready to dispatch' : ready > 0 ? 'Partly ready' : 'In production',
             };
         });
+
+// --- Monthly plans -----------------------------------------------------------
+
+/** A planning month in the Nepali calendar, "2083-09" (year-month, 01-12). */
+export type PlanMonth = string;
+
+export const monthKey = (bsYear: number, bsMonthIndex: number): PlanMonth =>
+    `${bsYear}-${String(bsMonthIndex + 1).padStart(2, '0')}`;
+
+export const parseMonth = (m: PlanMonth) => {
+    const [y, mm] = m.split('-').map(Number);
+    return { year: y, monthIndex: (mm || 1) - 1 };
+};
+
+export const monthLabel = (m: PlanMonth) => {
+    const { year, monthIndex } = parseMonth(m);
+    return `${NEPALI_MONTHS.find(x => x.value === monthIndex)?.name || monthIndex + 1} ${year}`;
+};
+
+export const shiftMonth = (m: PlanMonth, by: number): PlanMonth => {
+    const { year, monthIndex } = parseMonth(m);
+    const t = year * 12 + monthIndex + by;
+    return monthKey(Math.floor(t / 12), ((t % 12) + 12) % 12);
+};
+
+export interface PlanSnapshot {
+    rows: {
+        productId: string; productName: string; customer: string;
+        boxKg: number; totalQty: number; boxStock: number; readyQty: number;
+        netBoxes: number; netKg: number;
+    }[];
+    papers: {
+        key: string; label: string; reelInch: number;
+        requiredKg: number; stockKg: number; onOrderKg: number; needKg: number;
+    }[];
+    totals: PlanResult['totals'];
+}
+
+export const snapshotOf = (result: PlanResult): PlanSnapshot => ({
+    rows: result.rows.filter(r => r.product).map(r => ({
+        productId: r.input.productId,
+        productName: r.product!.name,
+        customer: customerOf(r.product),
+        boxKg: r.boxKg || 0,
+        totalQty: r.totalQty,
+        boxStock: Math.max(0, num(r.input.boxStock)),
+        readyQty: Math.min(Math.max(0, num(r.input.boxStock)), r.totalQty),
+        netBoxes: r.netBoxes,
+        netKg: r.netKg,
+    })),
+    papers: result.papers.map(p => ({
+        key: p.key, label: paperLabel(p), reelInch: p.reelInch,
+        requiredKg: p.requiredKg, stockKg: p.stockKg, onOrderKg: p.onOrderKg, needKg: p.needKg,
+    })),
+    totals: result.totals,
+});
+
+/** Start a month from another plan: the same products, optionally with their
+ *  quantities and stock. Reel and weight choices always carry over. */
+export const startFrom = (source: PaperPlan, withQuantities: boolean): PaperPlan => ({
+    rows: source.rows.map(r => ({
+        productId: r.productId,
+        pendingQty: withQuantities ? r.pendingQty : 0,
+        newQty: withQuantities ? r.newQty : 0,
+        boxStock: withQuantities ? r.boxStock : 0,
+        reelInch: r.reelInch ?? null,
+        weightKg: r.weightKg ?? null,
+    })),
+    paperStock: withQuantities ? { ...source.paperStock } : {},
+});
+
+export interface CompareLine { key: string; label: string; a: number; b: number; diff: number }
+
+/** Month A against month B, per product (order pcs) and per paper (required kg). */
+export const compareSnapshots = (a: PlanSnapshot | undefined, b: PlanSnapshot | undefined) => {
+    const merge = <T,>(la: T[], lb: T[], key: (x: T) => string, label: (x: T) => string, val: (x: T) => number): CompareLine[] => {
+        const map = new Map<string, CompareLine>();
+        la.forEach(x => map.set(key(x), { key: key(x), label: label(x), a: val(x), b: 0, diff: 0 }));
+        lb.forEach(x => {
+            const line = map.get(key(x)) || { key: key(x), label: label(x), a: 0, b: 0, diff: 0 };
+            line.b += val(x);
+            map.set(key(x), line);
+        });
+        return Array.from(map.values()).map(l => ({ ...l, diff: l.a - l.b })).sort((x, y) => x.label.localeCompare(y.label));
+    };
+    return {
+        products: merge(a?.rows || [], b?.rows || [], r => r.productId, r => r.productName, r => r.totalQty),
+        papers: merge(a?.papers || [], b?.papers || [], p => p.key, p => `${p.label} @ ${formatInch(p.reelInch)}`, p => p.requiredKg),
+    };
+};
+
+/** Name a new paper raw material the way the PO form does. */
+export const rawMaterialForLine = (line: Pick<PaperLine, 'paperType' | 'bf' | 'gsm' | 'reelInch'>) => {
+    const type = line.paperType === 'VIRGIN' ? 'Virgin Paper' : 'Kraft Paper';
+    const size = String(Number(line.reelInch.toFixed(2)));
+    const parts = [type, `${size} inch`, `${line.gsm} GSM`];
+    if (line.bf) parts.push(line.bf);
+    return { type, name: parts.join(' - '), size, gsm: String(line.gsm), bf: line.bf, units: ['KG'] };
+};
