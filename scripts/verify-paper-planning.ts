@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -75,6 +75,12 @@ check('liner used in', liner.usedIn, ['A']);
 check('total net kg', result.totals.netKg, 1200 * (linerKg + fluteKg));
 check('unused bLiner sanity', bLiner > 0, true);
 
+// Typed weight: double the calculated weight, papers scale together.
+const typed = computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0, weightKg: 2 * (linerKg + fluteKg) }], paperStock: {} }, [A]);
+check('typed weight net kg', typed.rows[0].netKg, 200 * (linerKg + fluteKg));
+check('typed weight scales liner', typed.papers.find(p => p.gsm === 150)!.requiredKg, 200 * linerKg);
+check('typed weight scales flute', typed.papers.find(p => p.gsm === 120)!.requiredKg, 200 * fluteKg);
+
 // Stock bigger than requirement: need stops at 0.
 const over = computePlan({ rows: [{ productId: 'A', pendingQty: 10, newQty: 0, boxStock: 0 }], paperStock: { [liner.key]: 1e6 } }, [A]);
 check('need never negative', over.papers.find(p => p.gsm === 150)!.needKg, 0);
@@ -101,6 +107,7 @@ const mats: RawMaterial[] = [
 ];
 check('raw material key', rawMaterialPaperKey(mats[0]), paperKey('KRAFT', '18 BF', 150, 15));
 check('gum is not paper', rawMaterialPaperKey(mats[1]), null);
+check('reel options', reelOptions([...mats, { ...mats[0], id: 'm3', size: '24.5' }, { ...mats[0], id: 'm4' }]), [15, 24.5]);
 check('ton -> kg', lineKg('1.5', 'TON'), 1500);
 check('reels not weight', lineKg('3', 'Reel'), null);
 const po = (status: any, qty: string, unit: string, isDraft = false) => ({

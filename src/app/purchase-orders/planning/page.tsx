@@ -3,14 +3,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { AlertTriangle, Check, ChevronsUpDown, Loader2, Plus, Save, ShoppingCart, Trash2, Undo2 } from 'lucide-react';
+import { AlertTriangle, Check, Info, ChevronsUpDown, Loader2, Plus, Save, ShoppingCart, Trash2, Undo2 } from 'lucide-react';
 import type { Product, PurchaseOrder, PurchaseOrderItem, RawMaterial } from '@/lib/types';
 import { onProductsUpdate } from '@/services/product-service';
 import { onRawMaterialsUpdate } from '@/services/raw-material-service';
 import { onPurchaseOrdersUpdate } from '@/services/purchase-order-service';
 import { onPaperPlanUpdate, savePaperPlan } from '@/services/paper-planning-service';
 import {
-    computePlan, findRawMaterial, PO_PREFILL_KEY, formatInch, lineKg, openOrderKg, paperLabel,
+    computePlan, findRawMaterial, PO_PREFILL_KEY, reelOptions, formatInch, lineKg, openOrderKg, paperLabel,
     type PaperLine, type PaperPlan, type PlanRowInput,
 } from '@/lib/paper-planning';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -19,6 +19,7 @@ import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
@@ -102,6 +103,12 @@ export default function PaperPlanningPage() {
     };
     const setStock = (key: string, value: number) =>
         setDraft(p => ({ ...p, paperStock: { ...p.paperStock, [key]: value } }));
+
+    // Reel widths stocked as paper raw materials, plus a saved choice that
+    // has since been removed from Raw Materials so it still shows.
+    const reels = useMemo(() => reelOptions(rawMaterials), [rawMaterials]);
+    const reelChoices = (current?: number | null) =>
+        current && !reels.includes(current) ? [...reels, current].sort((a, b) => a - b) : reels;
 
     const inPlan = useMemo(() => new Set(draft.rows.map(r => r.productId)), [draft.rows]);
     const pickable = useMemo(
@@ -219,8 +226,8 @@ export default function PaperPlanningPage() {
                         <TableHeader>
                             <TableRow>
                                 <TableHead>Product</TableHead>
-                                <TableHead className="text-right" title="Gross kg per box: every layer and accessory, wastage included">Weight (kg/box)</TableHead>
-                                <TableHead title="Deckle = shorter side + height + 20 mm. Reel is rounded up to the next half inch; type to override.">Deckle / Reel (in)</TableHead>
+                                <TableHead className="text-right" title="Gross kg per box from the Box Designer data (every layer and accessory, wastage included). Type to override; clear to go back.">Weight (kg/box)</TableHead>
+                                <TableHead title="Deckle = shorter side + height + 20 mm. Auto rounds it up to the next half inch; or pick a reel width from your paper raw materials.">Deckle / Reel (in)</TableHead>
                                 <TableHead className="text-right">Pending order</TableHead>
                                 <TableHead className="text-right">New order</TableHead>
                                 <TableHead className="text-right">Total order</TableHead>
@@ -247,28 +254,47 @@ export default function PaperPlanningPage() {
                                                 <div key={w} className="flex items-center gap-1 text-[0.625rem] text-amber-600"><AlertTriangle className="h-3 w-3" />{w}</div>
                                             ))}
                                         </TableCell>
-                                        <TableCell className="text-right font-mono text-xs">
-                                            {p ? (
-                                                <Tooltip>
-                                                    <TooltipTrigger className="underline decoration-dotted">{fmt(p.boxKg, 3)}</TooltipTrigger>
-                                                    <TooltipContent className="text-xs">
-                                                        {p.needs.map(n => (
-                                                            <div key={n.key + n.part}>{n.part !== r.product?.name ? `${n.part}: ` : ''}{paperLabel(n)} @ {formatInch(n.reelInch)} = {fmt(n.kgPerBox, 4)} kg</div>
-                                                        ))}
-                                                        <div className="mt-1 text-muted-foreground">Wastage {p.wastagePercent}% included</div>
-                                                    </TooltipContent>
-                                                </Tooltip>
-                                            ) : '—'}
+                                        <TableCell className="text-right">
+                                            <div className="flex items-center justify-end gap-1">
+                                                <NumCell
+                                                    value={r.input.weightKg} step="0.001" className="w-20"
+                                                    placeholder={p ? fmt(p.boxKg, 3) : ''}
+                                                    disabled={!canEdit || !r.product}
+                                                    onChange={v => updateRow(i, { weightKg: v || null })}
+                                                />
+                                                {p && p.needs.length > 0 && (
+                                                    <Tooltip>
+                                                        <TooltipTrigger asChild><Info className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /></TooltipTrigger>
+                                                        <TooltipContent className="text-xs">
+                                                            {p.needs.map(n => (
+                                                                <div key={n.key + n.part}>{n.part !== r.product?.name ? `${n.part}: ` : ''}{paperLabel(n)} @ {formatInch(n.reelInch)} = {fmt(n.kgPerBox, 4)} kg</div>
+                                                            ))}
+                                                            <div className="mt-1 text-muted-foreground">Calculated {fmt(p.boxKg, 3)} kg/box, wastage {p.wastagePercent}% included</div>
+                                                            {r.weightTyped && <div className="text-amber-500">Typed weight in use: every paper is scaled by the same factor.</div>}
+                                                        </TooltipContent>
+                                                    </Tooltip>
+                                                )}
+                                            </div>
+                                            {r.weightTyped && p && <div className="text-[0.625rem] text-amber-600">calc. {fmt(p.boxKg, 3)}</div>}
                                         </TableCell>
                                         <TableCell>
                                             <div className="flex items-center gap-2">
                                                 <span className="text-[0.625rem] text-muted-foreground whitespace-nowrap">{p ? `${fmt(p.deckleMm)} mm` : '—'}</span>
-                                                <NumCell
-                                                    value={r.input.reelInch} step="0.5" className="w-16"
-                                                    placeholder={p ? String(p.autoReelInch) : ''}
+                                                <Select
+                                                    value={r.input.reelInch ? String(r.input.reelInch) : 'auto'}
+                                                    onValueChange={v => updateRow(i, { reelInch: v === 'auto' ? null : parseFloat(v) })}
                                                     disabled={!canEdit || !p}
-                                                    onChange={v => updateRow(i, { reelInch: v || null })}
-                                                />
+                                                >
+                                                    <SelectTrigger className="h-8 w-28 text-xs font-mono"><SelectValue /></SelectTrigger>
+                                                    <SelectContent>
+                                                        <SelectItem value="auto" className="text-xs">Auto {p ? formatInch(p.autoReelInch) : ''}</SelectItem>
+                                                        {reelChoices(r.input.reelInch).map(inch => (
+                                                            <SelectItem key={inch} value={String(inch)} className="text-xs font-mono">
+                                                                {formatInch(inch)}{p && inch * 25.4 < p.deckleMm ? ' (narrower than deckle)' : ''}
+                                                            </SelectItem>
+                                                        ))}
+                                                    </SelectContent>
+                                                </Select>
                                             </div>
                                         </TableCell>
                                         <TableCell className="text-right"><NumCell value={r.input.pendingQty} disabled={!canEdit} onChange={v => updateRow(i, { pendingQty: v })} className="ml-auto" /></TableCell>

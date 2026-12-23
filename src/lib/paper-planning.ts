@@ -37,6 +37,9 @@ export interface PlanRowInput {
     boxStock: number;
     /** Reel width in inches typed by the user; null/undefined = automatic. */
     reelInch?: number | null;
+    /** Gross kg per box typed by the user; null/undefined = from the Box
+     *  Designer data. The papers keep their calculated proportions. */
+    weightKg?: number | null;
 }
 
 /** The saved working sheet. */
@@ -193,6 +196,9 @@ export interface PlanRowResult {
     input: PlanRowInput;
     product?: Product;
     paper?: ProductPaper;
+    /** kg per box used: the typed weight, else the calculated one. */
+    boxKg?: number;
+    weightTyped?: boolean;
     totalQty: number;
     netBoxes: number;
     /** Boxes in stock beyond what's on order (shown, never subtracted elsewhere). */
@@ -242,6 +248,14 @@ export const computePlan = (
         if (!product) return { input, totalQty, netBoxes, surplusBoxes, netKg: 0 };
 
         const paper = analyzeProductPaper(product, input.reelInch);
+        const typed = num(input.weightKg);
+        const boxKg = typed > 0 ? typed : paper.boxKg;
+        // A typed weight scales every paper by the same factor, so the split
+        // between liners and flute stays as the Box Designer has it.
+        const scale = typed > 0 && paper.boxKg > 0 ? typed / paper.boxKg : 1;
+        if (typed > 0 && paper.boxKg <= 0) {
+            paper.warnings.push('Typed weight has no paper split (no Box Designer data), so it is left out of the paper table.');
+        }
         paper.needs.forEach(n => {
             let line = lines.get(n.key);
             if (!line) {
@@ -251,11 +265,11 @@ export const computePlan = (
                 };
                 lines.set(n.key, line);
             }
-            line.requiredKg += netBoxes * n.kgPerBox;
+            line.requiredKg += netBoxes * n.kgPerBox * scale;
             const name = n.part === product.name ? product.name : `${product.name} (${n.part})`;
             if (netBoxes > 0 && !line.usedIn.includes(name)) line.usedIn.push(name);
         });
-        return { input, product, paper, totalQty, netBoxes, surplusBoxes, netKg: netBoxes * paper.boxKg };
+        return { input, product, paper, boxKg, weightTyped: typed > 0, totalQty, netBoxes, surplusBoxes, netKg: netBoxes * boxKg };
     });
 
     const papers = Array.from(lines.values())
@@ -332,6 +346,12 @@ export const openOrderKg = (orders: PurchaseOrder[], materials: RawMaterial[]) =
         }));
     return { kg, skippedLines };
 };
+
+/** Reel widths (inches) of the paper raw materials, for the reel dropdown. */
+export const reelOptions = (materials: RawMaterial[]): number[] =>
+    Array.from(new Set(
+        materials.filter(m => rawMaterialPaperKey(m)).map(m => num(m.size))
+    )).sort((a, b) => a - b);
 
 /** The raw material record that buys this paper, if one exists. */
 export const findRawMaterial = (line: Pick<PaperLine, 'key'>, materials: RawMaterial[]) =>

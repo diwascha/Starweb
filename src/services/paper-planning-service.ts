@@ -25,6 +25,7 @@ const toPlan = (data: Raw | undefined): PaperPlan => ({
             newQty: Number(r.newQty) || 0,
             boxStock: Number(r.boxStock) || 0,
             reelInch: typeof r.reelInch === 'number' && r.reelInch > 0 ? r.reelInch : null,
+            weightKg: typeof r.weightKg === 'number' && r.weightKg > 0 ? r.weightKg : null,
         }))
         : [],
     paperStock: data?.paperStock && typeof data.paperStock === 'object' ? data.paperStock as Record<string, number> : {},
@@ -52,7 +53,11 @@ export const savePaperPlan = (plan: PaperPlan, updatedBy: string) => {
         Object.entries(plan.paperStock || {}).filter(([, kg]) => Number(kg) > 0)
     );
     const payload = deepStripUndefined({
-        rows: plan.rows.map(r => ({ ...r, reelInch: r.reelInch && r.reelInch > 0 ? r.reelInch : null })),
+        rows: plan.rows.map(r => ({
+            ...r,
+            reelInch: r.reelInch && r.reelInch > 0 ? r.reelInch : null,
+            weightKg: r.weightKg && r.weightKg > 0 ? r.weightKg : null,
+        })),
         paperStock,
         updatedAt: new Date().toISOString(),
         updatedBy,
