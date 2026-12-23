@@ -85,6 +85,15 @@ export interface PaperNeed {
     slot?: string;
 }
 
+/** An accessory's papers; one paper/reel choice covers the whole accessory. */
+export interface AccessoryPaper {
+    slot: string;
+    name: string;
+    deckleMm: number;
+    autoReelInch: number;
+    papers: PaperSlot[];
+}
+
 /** One paper of the box itself that the user can choose a raw material for. */
 export interface PaperSlot {
     slot: string;
@@ -105,6 +114,8 @@ export interface ProductPaper {
     needs: PaperNeed[];
     /** The papers of the box itself (not accessories), for paper choice. */
     slots: PaperSlot[];
+    /** Accessories (partitions, pads...), each with its own sheet and reel. */
+    accessories: AccessoryPaper[];
     /** True when the Box Designer data gives a weight (size and GSM present). */
     hasDesign: boolean;
     warnings: string[];
@@ -142,6 +153,10 @@ export const UNSPECIFIED = 'UNSPECIFIED';
 export const REMOVED = '-';
 
 export const slotKey = (paperType: string, bf: string, gsm: number) => `${paperType}|${bf}|${gsm}`;
+
+/** Material and BF only, e.g. "Kraft · 18 BF". */
+export const paperName = (paperType: string, bf: string): string =>
+    paperType === UNSPECIFIED ? 'Paper not chosen' : [MATERIAL_NAMES[paperType] || paperType || 'Paper', bf].filter(Boolean).join(' · ');
 
 export const paperLabel = (n: { paperType: string; bf: string; gsm: number }): string => {
     if (n.paperType === UNSPECIFIED) return 'Paper not chosen';
@@ -223,16 +238,18 @@ export const analyzeProductPaper = (product: Product, reelOverride?: number | nu
         slot: n.slot!, paperType: n.paperType, bf: n.bf, gsm: n.gsm, roles: n.roles,
     }));
     const needs = [...main.needs];
-    (product.accessories || []).forEach(acc => {
+    const accessories: AccessoryPaper[] = [];
+    (product.accessories || []).forEach((acc, index) => {
         const a = itemNeeds(acc as unknown as Record<string, unknown>, acc.name || 'Accessory', null);
         if (a.geometry.sheetArea <= 0) {
             warnings.push(`Accessory "${acc.name || 'unnamed'}" has no size and is left out.`);
             return;
         }
-        a.needs.forEach(n => {
-            const same = needs.find(x => x.key === n.key && x.part === n.part);
-            if (same) same.kgPerBox += n.kgPerBox;
-            else needs.push(n);
+        const slot = `A:${acc.id || index}`;
+        a.needs.forEach(n => needs.push({ ...n, slot }));
+        accessories.push({
+            slot, name: acc.name || 'Accessory', deckleMm: a.deckle, autoReelInch: a.reel,
+            papers: a.needs.map(n => ({ slot, paperType: n.paperType, bf: n.bf, gsm: n.gsm, roles: n.roles })),
         });
     });
 
@@ -246,6 +263,7 @@ export const analyzeProductPaper = (product: Product, reelOverride?: number | nu
         wastagePercent: main.wastage,
         needs,
         slots,
+        accessories,
         hasDesign: boxKg > 0,
         warnings,
     };
@@ -426,29 +444,42 @@ export const computePlan = (
             // A typed weight scales every paper by the same factor, so the
             // split between liners and flute stays as the Box Designer has it.
             const scale = typed > 0 ? typed / paper.boxKg : 1;
+            const mismatches = new Set<string>();
             paper.needs.forEach(n => {
                 const isBox = n.part === product.name;
                 const usedName = isBox ? product.name : `${product.name} (${n.part})`;
-                // A layer's own pick; picks made before per-layer choice were
-                // keyed by paper and still apply to every layer of that paper.
-                const pickId = isBox && n.slot ? (picks[n.slot] ?? picks[slotKey(n.paperType, n.bf, n.gsm)]) : undefined;
-                const spec = pickSpec(pickId);
-                let kgPerBox: number;
-                if (spec) {
+                // 1. A layer's own raw material (per-layer choice). Picks made
+                //    before per-layer choice were keyed by paper and still apply.
+                const exactId = isBox && n.slot ? (picks[n.slot] ?? picks[slotKey(n.paperType, n.bf, n.gsm)]) : undefined;
+                // 2. One paper + reel for the whole box (or the whole accessory):
+                //    every layer keeps its designed GSM.
+                const family = parseFamily(isBox ? picks.ALL : (n.slot ? picks[n.slot] : undefined));
+                const exact = pickSpec(exactId);
+                let spec: Pick<PaperNeed, 'paperType' | 'bf' | 'gsm' | 'reelInch'> | null = null;
+                let kgPerBox = n.kgPerBox * scale;
+                if (exact) {
+                    spec = exact;
                     // A different GSM than designed changes the weight in proportion.
-                    kgPerBox = n.kgPerBox * scale * (n.gsm > 0 ? spec.gsm / n.gsm : 1);
+                    kgPerBox = n.kgPerBox * scale * (n.gsm > 0 ? exact.gsm / n.gsm : 1);
+                } else if (family) {
+                    spec = { paperType: family.paperType, bf: family.bf, gsm: n.gsm, reelInch: family.reelInch };
+                }
+                if (spec) {
+                    if (n.paperType !== MIXED_PAPER && (spec.paperType !== n.paperType || spec.bf !== n.bf)) {
+                        mismatches.add(`${paperName(n.paperType, n.bf)} designed, ${paperName(spec.paperType, spec.bf)} chosen${isBox ? '' : ` (${n.part})`}`);
+                    }
                     rowKg += addNeed(spec, netBoxes * kgPerBox, usedName, counts);
                 } else {
-                    kgPerBox = n.kgPerBox * scale;
                     if (n.paperType === MIXED_PAPER) {
                         warn(isBox
                             ? 'Mixed paper (VIRGIN & KRAFT): choose Virgin or Kraft for each layer.'
-                            : `Accessory "${n.part}" is Mixed paper: set each layer in the Box Designer.`);
+                            : `Accessory "${n.part}" is Mixed paper: choose its paper.`);
                     }
                     rowKg += addNeed(n, netBoxes * kgPerBox, usedName, counts);
                 }
                 usedKgPerBox += kgPerBox;
             });
+            mismatches.forEach(m => warn(`Paper differs from Box Designer: ${m}.`));
         } else if (typed > 0) {
             // No usable Box Designer data: the typed weight is split over the
             // chosen paper(s). An unchosen paper still shows, as "Paper not
@@ -718,6 +749,40 @@ export const reelOptionsFor = (materials: RawMaterial[], paperType: string, bf: 
     });
     return reelOptions(own.length ? own : materials);
 };
+
+// --- Paper + reel families (one choice for all layers) ----------------------
+
+/** A paper family: material and BF at one reel width; GSM comes from each layer. */
+export const familyValue = (paperType: string, bf: string, reelInch: number) => `fam:${paperType}|${bf}|${reelInch}`;
+
+export const parseFamily = (v?: string) => {
+    if (!v || !v.startsWith('fam:')) return null;
+    const [paperType, bf, reel] = v.slice(4).split('|');
+    const reelInch = num(reel);
+    return paperType && reelInch > 0 ? { paperType, bf: bf || '', reelInch } : null;
+};
+
+export interface PaperFamily { value: string; paperType: string; bf: string; reelInch: number; gsms: number[] }
+
+/** Every paper + reel width in the raw material list, with the GSMs stocked. */
+export const paperFamilies = (materials: RawMaterial[]): PaperFamily[] => {
+    const map = new Map<string, PaperFamily>();
+    materials.forEach(m => {
+        const key = rawMaterialPaperKey(m);
+        if (!key) return;
+        const [paperType, bf, gsm, reel] = key.split('|');
+        const value = familyValue(paperType, bf, num(reel));
+        const f = map.get(value) || { value, paperType, bf, reelInch: num(reel), gsms: [] };
+        if (!f.gsms.includes(num(gsm))) f.gsms.push(num(gsm));
+        map.set(value, f);
+    });
+    return Array.from(map.values())
+        .map(f => ({ ...f, gsms: f.gsms.sort((a, b) => a - b) }))
+        .sort((a, b) => a.paperType.localeCompare(b.paperType) || a.bf.localeCompare(b.bf) || a.reelInch - b.reelInch);
+};
+
+export const familyLabel = (f: { paperType: string; bf: string; reelInch: number }) =>
+    `${paperName(f.paperType, f.bf)} · ${formatInch(f.reelInch)} reel`;
 
 /** Why a paper line can't be ordered yet, or null when it can. */
 export const lineIssue = (line: Pick<PaperLine, 'paperType' | 'reelInch'>): string | null => {

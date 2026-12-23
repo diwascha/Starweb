@@ -5,7 +5,7 @@
  */
 
 import {
-    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue, isPaperCombination, reelOptionsFor, findRawMaterial,
+    analyzeProductPaper, computePlan, reelInchFor, openOrderKg, lineKg, rawMaterialPaperKey, paperKey, reelOptions, orderStatusRows, monthKey, shiftMonth, monthLabel, startFrom, snapshotOf, compareSnapshots, rawMaterialForLine, defaultsToSave, lineIssue, isPaperCombination, reelOptionsFor, findRawMaterial, familyValue, paperFamilies,
 } from '../src/lib/paper-planning';
 import type { Product, PurchaseOrder, RawMaterial } from '../src/lib/types';
 
@@ -249,6 +249,23 @@ check('one reel matches raw materials per gsm', one.papers.map(p => findRawMater
 check('saved reel used', computePlan({ rows: [{ productId: 'R', pendingQty: 1, newQty: 0, boxStock: 0 }], paperStock: {} }, [{ ...A, id: 'R', planning: { reelInch: 24.5 } }], {}, mN).papers[0].reelInch, 24.5);
 check('reel options for kraft 18 BF', reelOptionsFor(mL, 'KRAFT', '18 BF'), [15, 16, 24.5]);
 check('reel options for virgin', reelOptionsFor(mL, 'VIRGIN', ''), [15]);
+
+// One paper + reel for all layers (family), GSM per layer as designed.
+const fam = computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0, paperPicks: { ALL: familyValue('KRAFT', '18 BF', 24.5) } }], paperStock: {} }, [A], {}, mN);
+check('family: both GSMs at 24.5', fam.papers.map(p => `${p.gsm}@${p.reelInch}`), ['120@24.5', '150@24.5']);
+check('family: weights unchanged', fam.totals.netKg, 100 * (linerKg + fluteKg));
+check('family: no mismatch warning', fam.rows[0].paper!.warnings.some(w => w.startsWith('Paper differs')), false);
+const famBf = computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0, paperPicks: { ALL: familyValue('KRAFT', '16 BF', 36) } }], paperStock: {} }, [A], {}, mN);
+check('family BF differs: warned', famBf.rows[0].paper!.warnings.find(w => w.startsWith('Paper differs')), 'Paper differs from Box Designer: Kraft · 18 BF designed, Kraft · 16 BF chosen.');
+// Layer pick still beats the box choice.
+const both = computePlan({ rows: [{ productId: 'A', pendingQty: 100, newQty: 0, boxStock: 0, paperPicks: { ALL: familyValue('KRAFT', '18 BF', 24.5), L2: 'k140w' } }], paperStock: {} }, [A], {}, mN);
+check('layer pick beats box choice', both.papers.map(p => `${p.gsm}@${p.reelInch}`).sort(), ['140@16', '150@24.5']);
+// Accessory gets its own paper + reel.
+const accPick = computePlan({ rows: [{ productId: 'C', pendingQty: 10, newQty: 0, boxStock: 0, paperPicks: { 'A:p': familyValue('KRAFT', '18 BF', 24.5) } }], paperStock: {} }, [C], {}, mN);
+check('accessory slot listed', analyzeProductPaper(C).accessories.map(a => a.slot), ['A:p']);
+check('accessory uses chosen reel', accPick.papers.filter(p => p.reelInch === 24.5).map(p => p.gsm), [100, 120]);
+check('accessory kg unchanged', accPick.totals.netKg, 10 * (boxKgC + accKg));
+check('families from raw materials', paperFamilies(mL).map(f => f.value), ['fam:KRAFT|18 BF|15', 'fam:KRAFT|18 BF|16', 'fam:KRAFT|18 BF|24.5', 'fam:VIRGIN||15']);
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);
