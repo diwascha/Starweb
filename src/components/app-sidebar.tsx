@@ -23,6 +23,7 @@ import {
   ShoppingCart,
   Wrench,
   ClipboardList,
+  Warehouse,
   LogOut,
   Settings,
   Users,
@@ -304,6 +305,11 @@ export function AppSidebar() {
                                 {hasPermission('purchaseOrders', 'view') && (
                                     <SidebarMenuSubItem>
                                         <SidebarMenuSubButton asChild isActive={getIsActive('/purchase-orders/list')}><Link href="/purchase-orders/list" className="flex items-center gap-2"><FileSpreadsheet className="h-4 w-4" /><span>Purchase Orders</span></Link></SidebarMenuSubButton>
+                                    </SidebarMenuSubItem>
+                                )}
+                                {hasPermission('purchaseOrders', 'view') && (
+                                    <SidebarMenuSubItem>
+                                        <SidebarMenuSubButton asChild isActive={getIsActive('/purchase-orders/stock')}><Link href="/purchase-orders/stock" className="flex items-center gap-2"><Warehouse className="h-4 w-4" /><span>Stock Management</span></Link></SidebarMenuSubButton>
                                     </SidebarMenuSubItem>
                                 )}
                                 {hasPermission('purchaseOrders', 'view') && (

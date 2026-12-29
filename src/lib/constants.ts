@@ -10,6 +10,8 @@ export const COLLECTIONS = {
   NUMBER_COUNTERS: 'numberCounters',
   RAW_MATERIALS: 'rawMaterials',
   PAPER_PLANNING: 'paperPlanning',
+  STOCK_ENTRIES: 'stockEntries',
+  STOCK_ITEMS: 'stockItems',
   EMPLOYEES: 'employees',
   ATTENDANCE: 'attendance',
   PAYROLL: 'payroll',

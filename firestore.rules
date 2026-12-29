@@ -121,6 +121,8 @@ service cloud.firestore {
         // Purchase orders
         'purchaseOrders': 'purchaseOrders', 'rawMaterials': 'purchaseOrders',
         'paperPlanning': 'purchaseOrders',
+        // Stock Management (counts, opening stock, paper received on POs)
+        'stockEntries': 'purchaseOrders', 'stockItems': 'purchaseOrders',
         // Reports
         'reports': 'reports',
         // The GSM calculator lives at /reports/gsm-calculator, under Test

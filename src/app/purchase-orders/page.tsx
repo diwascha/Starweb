@@ -1,6 +1,6 @@
 import { Suspense } from 'react';
 import Link from 'next/link';
-import { ShoppingCart, Wrench, ClipboardList } from 'lucide-react';
+import { ShoppingCart, Wrench, ClipboardList, Warehouse } from 'lucide-react';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Skeleton } from '@/components/ui/skeleton';
 import PurchaseOrderDashboardClient from './_components/purchase-order-dashboard-client';
@@ -12,6 +12,14 @@ const poModules = [
         description: 'Create, view, and manage all purchase orders.',
         href: '/purchase-orders/list',
         icon: ShoppingCart,
+        permission: 'purchaseOrders' as const,
+        action: 'view' as const,
+    },
+    {
+        name: 'Stock Management',
+        description: 'Finished goods and paper on hand: count, history, low stock and stock reports.',
+        href: '/purchase-orders/stock',
+        icon: Warehouse,
         permission: 'purchaseOrders' as const,
         action: 'view' as const,
     },

@@ -15,6 +15,8 @@ const collectionsToBackup = [
     'purchaseOrders',
     'rawMaterials',
     'paperPlanning',
+    'stockEntries',
+    'stockItems',
     'employees',
     'attendance',
     'payroll',

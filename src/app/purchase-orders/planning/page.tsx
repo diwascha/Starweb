@@ -8,6 +8,8 @@ import { onProductsUpdate, updateProduct } from '@/services/product-service';
 import { onRawMaterialsUpdate } from '@/services/raw-material-service';
 import { onPurchaseOrdersUpdate } from '@/services/purchase-order-service';
 import { onPartiesUpdate } from '@/services/party-service';
+import { onStockEntriesUpdate } from '@/services/stock-service';
+import { liveStockForPlanning, type StockEntry } from '@/lib/stock';
 import {
     getLegacyPlan, onPlanMonthsUpdate, onPlanMonthUpdate, savePlanMonth,
 } from '@/services/paper-planning-service';
@@ -54,6 +56,7 @@ export default function PaperPlanningPage() {
     const [parties, setParties] = useState<Party[]>([]);
     const [months, setMonths] = useState<{ month: PlanMonth; plan: PaperPlan }[]>([]);
     const [legacy, setLegacy] = useState<PaperPlan | null>(null);
+    const [stockEntries, setStockEntries] = useState<StockEntry[]>([]);
 
     const [month, setMonth] = useState<PlanMonth>(thisMonth);
     /** undefined = loading, null = month not started yet */
@@ -79,6 +82,7 @@ export default function PaperPlanningPage() {
             onPurchaseOrdersUpdate(list => setOrders(list.filter(po => inScope(po.ownership)))),
             onPartiesUpdate(list => setParties(list.filter(p => inScope(p.ownership)))),
             onPlanMonthsUpdate(setMonths),
+            onStockEntriesUpdate(setStockEntries),
         ];
         getLegacyPlan().then(setLegacy);
         return () => unsubs.forEach(u => u());
@@ -114,7 +118,19 @@ export default function PaperPlanningPage() {
         () => rawMaterials.filter(m => rawMaterialPaperKey(m)).sort((a, b) => (a.name || '').localeCompare(b.name || '')),
         [rawMaterials]
     );
-    const result = useMemo(() => computePlan(draft, products, open.kg, paperMaterials), [draft, products, open.kg, paperMaterials]);
+    // Stock comes from Stock Management for this month and later: items it
+    // tracks are read from there (not typed again here). Past months keep the
+    // stock they were saved with.
+    const live = useMemo(() => liveStockForPlanning(stockEntries), [stockEntries]);
+    const usesLive = month >= thisMonth();
+    const liveBoxes = usesLive ? live.boxes : {};
+    const liveKeys = useMemo(() => new Set(usesLive ? Object.keys(live.paper) : []), [usesLive, live.paper]);
+    const effective: PaperPlan = useMemo(() => (usesLive ? {
+        ...draft,
+        rows: draft.rows.map(r => (r.productId in live.boxes ? { ...r, boxStock: live.boxes[r.productId] } : r)),
+        paperStock: { ...draft.paperStock, ...live.paper },
+    } : draft), [draft, usesLive, live]);
+    const result = useMemo(() => computePlan(effective, products, open.kg, paperMaterials), [effective, products, open.kg, paperMaterials]);
 
     const updateRow = (index: number, patch: Partial<PlanRowInput>) =>
         setDraft(p => ({ ...p, rows: p.rows.map((r, i) => (i === index ? { ...r, ...patch } : r)) }));
@@ -163,7 +179,9 @@ export default function PaperPlanningPage() {
 
     const handleSave = () => {
         if (!user) return;
-        savePlanMonth(month, draft, snapshotOf(result), user.username);
+        // Saved with the stock as it is now, so the month reads the same later.
+        savePlanMonth(month, effective, snapshotOf(result), user.username);
+        setDraft(effective);
         // Deckle, weight and papers typed here are kept on the product, so
         // the next month (or a new sheet) starts with them.
         let remembered = 0;
@@ -330,14 +348,14 @@ export default function PaperPlanningPage() {
                     )}
                 </div>
                 <TabsContent value="orders" className="mt-3">
-                    <OrdersStockTab rows={visibleRows} result={result} canEdit={canEdit} loading={products.length === 0} materials={paperMaterials} stock={draft.paperStock}
+                    <OrdersStockTab rows={visibleRows} result={result} canEdit={canEdit} loading={products.length === 0} materials={paperMaterials} stock={effective.paperStock} liveBoxes={liveBoxes}
                         updateRow={updateRow} setPick={setPick} removeRow={removeRow} forget={forget} />
                 </TabsContent>
                 <TabsContent value="paperstock" className="mt-3">
-                    <PaperStockTab materials={paperMaterials} result={result} draft={draft} canEdit={canEdit} onStock={setStock} />
+                    <PaperStockTab materials={paperMaterials} result={result} draft={effective} canEdit={canEdit} onStock={setStock} liveKeys={liveKeys} />
                 </TabsContent>
                 <TabsContent value="paper" className="mt-3">
-                    <PaperTab result={result} draft={draft} canEdit={canEdit} canCreatePo={canCreatePo} dirty={dirty}
+                    <PaperTab result={result} draft={effective} liveKeys={liveKeys} canEdit={canEdit} canCreatePo={canCreatePo} dirty={dirty}
                         rawMaterials={rawMaterials} skippedLines={open.skippedLines} onStock={setStock} onConvert={() => setConvertOpen(true)} />
                 </TabsContent>
                 <TabsContent value="history" className="mt-3">

@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import Link from 'next/link';
 import { AlertTriangle, Check, Info, Plus, Search, ShoppingCart, Trash2, X } from 'lucide-react';
 import { Input } from '@/components/ui/input';
 import type { RawMaterial } from '@/lib/types';
@@ -239,8 +240,10 @@ function PaperCell({ r, i, materials, families, stock, canEdit, setPick, updateR
 
 // --- Orders & box stock ------------------------------------------------------
 
-export function OrdersStockTab({ rows, result, canEdit, loading, materials, stock, updateRow, setPick, removeRow, forget }: {
+export function OrdersStockTab({ rows, result, canEdit, loading, materials, stock, liveBoxes = {}, updateRow, setPick, removeRow, forget }: {
     rows: Indexed[]; result: PlanResult; canEdit: boolean; loading: boolean; materials: RawMaterial[]; stock: Record<string, number>;
+    /** Box stock from Stock Management, per product (read-only here). */
+    liveBoxes?: Record<string, number>;
     updateRow: (i: number, patch: Partial<PlanRowInput>) => void;
     setPick: (i: number, slot: string, id: string) => void;
     removeRow: (i: number) => void;
@@ -332,7 +335,16 @@ export function OrdersStockTab({ rows, result, canEdit, loading, materials, stoc
                                 <TableCell className="text-right"><NumCell value={r.input.pendingQty} disabled={!canEdit} onChange={v => updateRow(i, { pendingQty: v })} className="ml-auto" /></TableCell>
                                 <TableCell className="text-right"><NumCell value={r.input.newQty} disabled={!canEdit} onChange={v => updateRow(i, { newQty: v })} className="ml-auto" /></TableCell>
                                 <TableCell className="text-right font-mono text-xs font-semibold">{fmt(r.totalQty)}</TableCell>
-                                <TableCell className="text-right"><NumCell value={r.input.boxStock} disabled={!canEdit} onChange={v => updateRow(i, { boxStock: v })} className="ml-auto" /></TableCell>
+                                <TableCell className="text-right">
+                                    {r.input.productId in liveBoxes ? (
+                                        <Link href="/purchase-orders/stock" title="From Stock Management: update it there" className="block font-mono text-xs font-semibold">
+                                            {fmt(liveBoxes[r.input.productId])}
+                                            <div className="text-[0.625rem] font-normal text-blue-600">Stock Mgmt</div>
+                                        </Link>
+                                    ) : (
+                                        <NumCell value={r.input.boxStock} disabled={!canEdit} onChange={v => updateRow(i, { boxStock: v })} className="ml-auto" />
+                                    )}
+                                </TableCell>
                                 <TableCell className="text-right font-mono text-xs text-emerald-600">{fmt(ready(r))}</TableCell>
                                 <TableCell className="text-right font-mono text-xs font-semibold">
                                     {fmt(r.netBoxes)}
@@ -373,8 +385,8 @@ export function OrdersStockTab({ rows, result, canEdit, loading, materials, stoc
 
 // --- Paper to order ----------------------------------------------------------
 
-export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMaterials, skippedLines, onStock, onConvert }: {
-    result: PlanResult; draft: PaperPlan; canEdit: boolean; canCreatePo: boolean; dirty: boolean;
+export function PaperTab({ result, draft, liveKeys = new Set<string>(), canEdit, canCreatePo, dirty, rawMaterials, skippedLines, onStock, onConvert }: {
+    result: PlanResult; draft: PaperPlan; liveKeys?: Set<string>; canEdit: boolean; canCreatePo: boolean; dirty: boolean;
     rawMaterials: RawMaterial[]; skippedLines: number;
     onStock: (key: string, kg: number) => void; onConvert: () => void;
 }) {
@@ -440,7 +452,9 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
                                     </TableCell>
                                     <TableCell className="text-right font-mono text-xs">{kg(line.requiredKg)}</TableCell>
                                     <TableCell className="text-right">
-                                        <NumCell value={draft.paperStock[line.key]} step="0.01" disabled={!canEdit || unknown} onChange={v => onStock(line.key, v)} className="ml-auto" />
+                                        {liveKeys.has(line.key)
+                                            ? <Link href="/purchase-orders/stock" title="From Stock Management: update it there" className="font-mono text-xs">{kg(line.stockKg)}<div className="text-[0.625rem] text-blue-600">Stock Mgmt</div></Link>
+                                            : <NumCell value={draft.paperStock[line.key]} step="0.01" disabled={!canEdit || unknown} onChange={v => onStock(line.key, v)} className="ml-auto" />}
                                     </TableCell>
                                     <TableCell className="text-right font-mono text-xs">{line.onOrderKg ? kg(line.onOrderKg) : '—'}</TableCell>
                                     <TableCell className={cn('text-right font-mono text-xs font-bold', line.needKg > 0 ? 'text-red-600' : 'text-emerald-600')}>
@@ -474,8 +488,8 @@ export function PaperTab({ result, draft, canEdit, canCreatePo, dirty, rawMateri
  * used before new paper is bought, and Auto picks a stocked reel when one is
  * wide enough.
  */
-export function PaperStockTab({ materials, result, draft, canEdit, onStock }: {
-    materials: RawMaterial[]; result: PlanResult; draft: PaperPlan; canEdit: boolean;
+export function PaperStockTab({ materials, result, draft, canEdit, onStock, liveKeys = new Set<string>() }: {
+    materials: RawMaterial[]; result: PlanResult; draft: PaperPlan; canEdit: boolean; liveKeys?: Set<string>;
     onStock: (key: string, kg: number) => void;
 }) {
     const [q, setQ] = useState('');
@@ -502,7 +516,7 @@ export function PaperStockTab({ materials, result, draft, canEdit, onStock }: {
         <div className="space-y-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <p className="text-xs text-muted-foreground">
-                    Type the kg on hand for each reel. Stock is used before new paper is bought, and <b>Auto</b> picks a stocked reel that is wide enough for the deckle.
+                    Paper tracked in <Link href="/purchase-orders/stock" className="underline">Stock Management</Link> is read from there (update it there). Stock is used before new paper is bought, and <b>Auto</b> picks a stocked reel wide enough for the deckle.
                 </p>
                 <div className="relative">
                     <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
@@ -532,7 +546,11 @@ export function PaperStockTab({ materials, result, draft, canEdit, onStock }: {
                                     <TableCell className="font-medium">{paperLabel(r)}</TableCell>
                                     <TableCell className="font-mono text-xs whitespace-nowrap">{formatInch(r.reelInch)} <span className="text-muted-foreground">({fmt(r.reelInch * 25.4)} mm)</span></TableCell>
                                     <TableCell className="text-xs text-muted-foreground">{r.name || <span className="text-amber-600">not in Raw Materials</span>}</TableCell>
-                                    <TableCell className="text-right"><NumCell value={stock} step="0.01" disabled={!canEdit} onChange={v => onStock(r.key, v)} className="ml-auto" /></TableCell>
+                                    <TableCell className="text-right">
+                                        {liveKeys.has(r.key)
+                                            ? <Link href="/purchase-orders/stock" title="From Stock Management: update it there" className="font-mono text-xs">{kg(stock)}<div className="text-[0.625rem] text-blue-600">Stock Mgmt</div></Link>
+                                            : <NumCell value={stock} step="0.01" disabled={!canEdit} onChange={v => onStock(r.key, v)} className="ml-auto" />}
+                                    </TableCell>
                                     <TableCell className="text-right font-mono text-xs">{req ? kg(req) : '—'}</TableCell>
                                     <TableCell className={cn('text-right font-mono text-xs', left < 0 ? 'text-red-600' : left > 0 ? 'text-emerald-600' : '')}>
                                         {stock || req ? kg(left) : '—'}

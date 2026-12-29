@@ -24,7 +24,11 @@ import {
   Truck,
   RefreshCcw
 } from 'lucide-react';
-import type { PurchaseOrder, PurchaseOrderStatus, Amendment } from '@/lib/types';
+import type { PurchaseOrder, PurchaseOrderStatus, Amendment, RawMaterial } from '@/lib/types';
+import { onRawMaterialsUpdate } from '@/services/raw-material-service';
+import { poPaperLines } from '@/lib/stock';
+import { removePoReceipts, replacePoReceipts } from '@/services/stock-service';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardFooter } from '@/components/ui/card';
 import {
@@ -168,6 +172,11 @@ export default function PurchaseOrdersListPage() {
   const [targetStatus, setTargetStatus] = useState<PurchaseOrderStatus | null>(null);
   const [statusDate, setStatusDate] = useState<Date | undefined>(new Date());
   const [statusRemarks, setStatusRemarks] = useState('');
+  // Paper received into Stock Management when a PO is marked Delivered:
+  // per PO line, the kg actually received (defaults to the ordered weight).
+  const [rawMaterials, setRawMaterials] = useState<RawMaterial[]>([]);
+  const [receivedKg, setReceivedKg] = useState<Record<number, string>>({});
+  const [addToStock, setAddToStock] = useState(true);
   
   // ERP Filter State (Multiple Selection)
   const [filterBsYears, setFilterBsYears] = useState<string[]>([]);
@@ -181,7 +190,8 @@ export default function PurchaseOrdersListPage() {
         setPurchaseOrders(purchaseOrderData);
         setIsLoading(false);
     });
-    return () => unsubscribe();
+    const unsubMaterials = onRawMaterialsUpdate(setRawMaterials);
+    return () => { unsubscribe(); unsubMaterials(); };
   }, []);
 
   const { availableYears, availableCompanies } = useMemo(() => {
@@ -202,6 +212,8 @@ export default function PurchaseOrdersListPage() {
   const handleDeletePurchaseOrder = async (id: string) => {
     try {
       await deletePurchaseOrder(id);
+      // Paper this PO added to Stock Management goes with it.
+      removePoReceipts(id).catch(() => { /* reported by the next count if it fails */ });
       // deletePurchaseOrder now rejects on failure, so this catch is real.
       toast({ title: 'Purchase Order Deleted', description: 'The purchase order has been successfully deleted.' });
     } catch (error) {
@@ -250,6 +262,12 @@ export default function PurchaseOrdersListPage() {
       // Awaited: the previous version fired this off and toasted success
       // immediately, so a rejected write still reported "Status Updated".
       await updatePurchaseOrder(id, updateData);
+      if (status !== 'Delivered' && po.status === 'Delivered') {
+        // The paper this PO added to Stock Management goes back out.
+        removePoReceipts(id)
+          .then(n => { if (n) toast({ title: 'Stock corrected', description: `Paper received on PO ${po.poNumber} was taken back out of stock.` }); })
+          .catch(e => toast({ title: 'Stock not corrected', description: String(e?.message || e), variant: 'destructive' }));
+      }
       toast({
         title: 'Status Updated',
         description: `Purchase Order status has been updated to ${status}.`,
@@ -271,9 +289,42 @@ export default function PurchaseOrdersListPage() {
     
     setStatusDate(initialDate);
     setStatusRemarks(purchaseOrder.remarks || '');
+    setReceivedKg({});
+    setAddToStock(true);
     setStatusDialogOpen(true);
   };
   
+  const receiptLines = useMemo(
+    () => (purchaseOrderToUpdate ? poPaperLines(purchaseOrderToUpdate.items || [], rawMaterials) : []),
+    [purchaseOrderToUpdate, rawMaterials]
+  );
+
+  /** Delivered adds the paper received to Stock Management (moving the PO
+   *  to another status takes it back out, in updatePurchaseOrderStatus). */
+  const syncStockForStatus = async (po: PurchaseOrder, status: PurchaseOrderStatus) => {
+    try {
+      if (status === 'Delivered' && addToStock && receiptLines.length) {
+        const now = new Date().toISOString();
+        const date = (statusDate || new Date()).toISOString();
+        const lines = receiptLines
+          .map(l => ({ ...l, kg: parseFloat(receivedKg[l.index] ?? String(l.orderedKg)) }))
+          .filter(l => l.kg > 0);
+        await replacePoReceipts(
+          po.id,
+          lines.map(l => ({
+            kind: 'paper' as const, itemKey: l.itemKey, itemName: l.name, type: 'received' as const,
+            qty: l.kg, unit: 'kg' as const, date, poId: po.id, poNumber: po.poNumber,
+            note: `Received on PO ${po.poNumber}`, createdBy: user?.username || 'System', createdAt: now,
+          })),
+          lines.map(l => ({ kind: 'paper' as const, itemKey: l.itemKey, name: l.name, archived: false })),
+        );
+        if (lines.length) toast({ title: 'Paper added to stock', description: `${lines.length} line(s) from PO ${po.poNumber}.` });
+      }
+    } catch (e) {
+      toast({ title: 'Stock not updated', description: String((e as Error)?.message || e), variant: 'destructive' });
+    }
+  };
+
   const handleConfirmStatusUpdate = async () => {
     if (purchaseOrderToUpdate && targetStatus) {
       await updatePurchaseOrderStatus(
@@ -282,6 +333,7 @@ export default function PurchaseOrdersListPage() {
           statusDate?.toISOString(), 
           statusRemarks
       );
+      await syncStockForStatus(purchaseOrderToUpdate, targetStatus);
       setStatusDialogOpen(false);
       setPurchaseOrderToUpdate(null);
       setTargetStatus(null);
@@ -769,6 +821,29 @@ export default function PurchaseOrdersListPage() {
                       </PopoverContent>
                     </Popover>
                  </div>
+
+                 {targetStatus === 'Delivered' && receiptLines.length > 0 && (
+                    <div className="space-y-2 rounded-md border p-3">
+                        <label className="flex items-center gap-2 text-xs font-bold uppercase text-muted-foreground">
+                            <Checkbox checked={addToStock} onCheckedChange={v => setAddToStock(v === true)} />
+                            Add received paper to stock
+                        </label>
+                        {addToStock && (
+                            <>
+                                <p className="text-[0.625rem] text-muted-foreground">Change the kg to the weigh slip if it differs. Your next stock count sets the real balance.</p>
+                                {receiptLines.map(l => (
+                                    <div key={l.index} className="flex items-center gap-2">
+                                        <span className="flex-1 truncate text-xs" title={l.name}>{l.name}</span>
+                                        <Input type="number" min={0} inputMode="decimal" className="h-8 w-28 text-right text-xs"
+                                            value={receivedKg[l.index] ?? String(l.orderedKg)}
+                                            onChange={e => setReceivedKg(r => ({ ...r, [l.index]: e.target.value }))} />
+                                        <span className="text-xs text-muted-foreground">kg</span>
+                                    </div>
+                                ))}
+                            </>
+                        )}
+                    </div>
+                 )}
 
                  <div className="space-y-2">
                     <Label className="text-xs font-bold uppercase text-muted-foreground">Internal Remarks (Optional)</Label>
