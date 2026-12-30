@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import {
-    ArrowDown, ArrowUp, Boxes, ClipboardCheck, Eye, EyeOff, FileText, History, Layers, Loader2, PackagePlus, Search, TriangleAlert, Wifi, WifiOff,
+    ArrowDown, ArrowUp, Boxes, Package, ClipboardCheck, Eye, EyeOff, FileText, History, Layers, Loader2, PackagePlus, Search, TriangleAlert, Wifi, WifiOff,
 } from 'lucide-react';
 import type { Product, RawMaterial } from '@/lib/types';
 import { onProductsUpdate } from '@/services/product-service';
@@ -16,6 +16,7 @@ import {
     type StockEntry, type StockItem, type StockKind,
 } from '@/lib/stock';
 import { monthLabel, rawMaterialPaperKey, type PaperPlan } from '@/lib/paper-planning';
+import { isOtherMaterial } from '@/lib/stock';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -31,7 +32,7 @@ import { cn } from '@/lib/utils';
 import { AddItemsPanel, atDay, DatePick, dateText, HistoryPanel, qtyText, type StockRow } from './_components/stock-panels';
 import { StockReportDialog } from './_components/stock-report';
 
-type View = 'all' | 'box' | 'paper' | 'attention' | 'hidden';
+type View = 'all' | 'box' | 'paper' | 'material' | 'attention' | 'hidden';
 type SortKey = 'name' | 'customer' | 'stock' | 'custom';
 const SORT_KEY = 'stock-sort';
 const PER_PAGE_KEY = 'stock-per-page';
@@ -97,6 +98,8 @@ export default function StockManagementPage() {
     const [adding, setAdding] = useState(false);
     /** Stock taking for one kind at a time: boxes or paper. */
     const [counting, setCounting] = useState<StockKind | null>(null);
+    /** Paper: in / out of stock. Other materials: a category (raw material type). */
+    const [sub, setSub] = useState<string>('all');
     const [sort, setSort] = useState(loadSort);
     const [customer, setCustomer] = useState<string>(ALL_CUSTOMERS);
     const [perPage, setPerPage] = useState<number>(() => {
@@ -126,7 +129,7 @@ export default function StockManagementPage() {
             onStockEntriesUpdate(setEntries, setLive),
             onStockItemsUpdate(setItems),
             onProductsUpdate(setProducts),
-            onRawMaterialsUpdate(list => setMaterials(list.filter(m => inScope(m.ownership) && rawMaterialPaperKey(m)))),
+            onRawMaterialsUpdate(list => setMaterials(list.filter(m => inScope(m.ownership)))),
             onPlanMonthsUpdate(ms => setMonths(ms.map(m => ({ label: `Paper Planning, ${monthLabel(m.month)}`, plan: m.plan })))),
         ];
         getLegacyPlan().then(setLegacy);
@@ -148,7 +151,8 @@ export default function StockManagementPage() {
                 const d = describeItem(kind, itemKey, products, materials);
                 const onHand = b?.onHand ?? 0;
                 return {
-                    id, kind, itemKey, name: d.name, spec: d.spec, customer: d.customer, onHand, unit: unitFor(kind),
+                    id, kind, itemKey, name: d.name, spec: d.spec, customer: d.customer, onHand,
+                    unit: kind === 'material' ? (d.unit || 'unit') : unitFor(kind), category: d.category || '',
                     status: statusOf(onHand, it?.minLevel), minLevel: it?.minLevel ?? null,
                     lastCount: b?.lastCount, receivedSince: b?.receivedSince ?? 0, tracked: !!it, archived: !!it?.archived,
                     order: typeof it?.order === 'number' ? it.order : null,
@@ -160,6 +164,7 @@ export default function StockManagementPage() {
     const hidden = rows.filter(r => r.archived);
     const boxes = active.filter(r => r.kind === 'box');
     const papers = active.filter(r => r.kind === 'paper');
+    const others = active.filter(r => r.kind === 'material');
     const attention = active.filter(r => r.status !== 'ok');
     const lastCountAt = active.map(r => r.lastCount?.date || '').sort().pop();
 
@@ -175,20 +180,44 @@ export default function StockManagementPage() {
             seen.add(id);
             const d = describeItem('paper', key, products, materials);
             return [{
-                id, kind: 'paper' as const, itemKey: key, name: d.name, spec: d.spec, customer: '', onHand: 0, unit: 'kg' as const,
+                id, kind: 'paper' as const, itemKey: key, name: d.name, spec: d.spec, customer: '', onHand: 0, unit: 'kg', category: '',
                 status: 'out' as const, minLevel: null, receivedSince: 0, tracked: false, archived: false, order: null,
             }];
         });
     }, [rows, materials, products]);
+    // Same for gum, ink/colour, stitching wire, strapping... (other raw materials).
+    const materialCandidates: StockRow[] = useMemo(() => {
+        const have = new Set(rows.map(r => r.id));
+        return materials.filter(isOtherMaterial).flatMap(m => {
+            const id = `material:${m.id}`;
+            if (have.has(id)) return [];
+            return [{
+                id, kind: 'material' as const, itemKey: m.id, name: m.name, spec: m.type, customer: '', onHand: 0,
+                unit: unitFor('material', m), category: m.type || 'Other',
+                status: 'out' as const, minLevel: null, receivedSince: 0, tracked: false, archived: false, order: null,
+            }];
+        });
+    }, [rows, materials]);
 
     const customers = Array.from(new Set(boxes.map(r => r.customer).filter(Boolean))).sort();
     const term = q.trim().toLowerCase();
     const shownView: View = counting || view;
-    const countable = counting === 'paper' ? [...papers, ...paperCandidates] : counting === 'box' ? boxes : [];
-    const base = counting ? countable
-        : shownView === 'hidden' ? hidden : shownView === 'box' ? boxes : shownView === 'paper' ? papers : shownView === 'attention' ? attention : active;
+    const countable = counting === 'paper' ? [...papers, ...paperCandidates]
+        : counting === 'material' ? [...others, ...materialCandidates]
+        : counting === 'box' ? boxes : [];
+    const kindList = counting ? countable
+        : shownView === 'hidden' ? hidden : shownView === 'box' ? boxes : shownView === 'paper' ? papers
+        : shownView === 'material' ? others : shownView === 'attention' ? attention : active;
+    // Sub-tabs: paper by in / out of stock, other materials by category.
+    const categories = Array.from(new Set(kindList.filter(r => r.kind === 'material').map(r => r.category || 'Other'))).sort();
+    const subOk = (r: StockRow) => {
+        if (shownView === 'paper') return sub === 'in' ? r.onHand > 0 : sub === 'out' ? r.onHand <= 0 : true;
+        if (shownView === 'material') return sub === 'all' || (r.category || 'Other') === sub;
+        return true;
+    };
+    const base = kindList.filter(subOk);
     /** Company (customer) filter: only that customer's boxes. Paper has no customer, so it is left out. */
-    const byCustomer = (r: StockRow) => customer === ALL_CUSTOMERS || shownView === 'paper'
+    const byCustomer = (r: StockRow) => customer === ALL_CUSTOMERS || shownView === 'paper' || shownView === 'material'
         || (r.kind === 'box' && (customer === NO_CUSTOMER ? !r.customer : r.customer === customer));
     const compare = (a: StockRow, b: StockRow) => {
         const byName = a.name.localeCompare(b.name, undefined, { numeric: true });
@@ -205,7 +234,7 @@ export default function StockManagementPage() {
         .sort((a, b) => a.kind.localeCompare(b.kind) || compare(a, b));
 
     // Pages: back to page 1 whenever what is listed changes.
-    const listKey = `${shownView}|${customer}|${term}|${sort.key}|${sort.desc}|${perPage}`;
+    const listKey = `${shownView}|${sub}|${customer}|${term}|${sort.key}|${sort.desc}|${perPage}`;
     const pageCount = perPage > 0 ? Math.max(1, Math.ceil(visible.length / perPage)) : 1;
     const page = Math.min(pageState.key === listKey ? pageState.page : 1, pageCount);
     const goPage = (p: number) => setPageState({ key: listKey, page: Math.min(Math.max(1, p), pageCount) });
@@ -243,7 +272,7 @@ export default function StockManagementPage() {
     };
     const startCount = (k: StockKind) => {
         if (counting && counting !== k && filled.length && !window.confirm(`Discard ${filled.length} typed count(s)?`)) return;
-        setCounts({}); setCounting(k); setAdding(false);
+        setCounts({}); setCounting(k); setAdding(false); setSub(k === 'paper' ? 'in' : 'all');
     };
 
     // Opening stock: offered once, while Stock Management is empty.
@@ -275,6 +304,7 @@ export default function StockManagementPage() {
     const kpis = [
         { label: 'Finished goods', value: qtyText(boxes.reduce((t, r) => t + r.onHand, 0), 'pcs'), sub: `${boxes.length} products`, icon: Boxes, tone: '', go: 'box' as View },
         { label: 'Paper', value: qtyText(papers.reduce((t, r) => t + r.onHand, 0), 'kg'), sub: `${papers.length} reels`, icon: Layers, tone: '', go: 'paper' as View },
+        { label: 'Other materials', value: String(others.length), sub: 'gum, ink, wire, strapping…', icon: Package, tone: '', go: 'material' as View },
         { label: 'Low stock', value: String(active.filter(r => r.status === 'low').length), sub: 'at or below min. level', icon: TriangleAlert, tone: 'text-amber-600', go: 'attention' as View },
         { label: 'Out of stock', value: String(active.filter(r => r.status === 'out').length), sub: 'nothing on hand', icon: TriangleAlert, tone: 'text-red-600', go: 'attention' as View },
         { label: 'Last count', value: lastCountAt ? dateText(lastCountAt).split(' (')[0] : '—', sub: 'most recent update', icon: ClipboardCheck, tone: '', go: 'all' as View },
@@ -306,9 +336,9 @@ export default function StockManagementPage() {
                 </Card>
             )}
 
-            <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
                 {kpis.map(k => (
-                    <button key={k.label} type="button" onClick={() => setView(k.go)} className="text-left">
+                    <button key={k.label} type="button" onClick={() => { setView(k.go); setSub('all'); }} className="text-left">
                         <Card className="h-full transition hover:shadow-md"><CardContent className="p-3">
                             <div className="flex items-center justify-between text-[0.625rem] uppercase tracking-wide text-muted-foreground">{k.label}<k.icon className={cn('h-4 w-4', k.tone)} /></div>
                             <div className={cn('text-lg font-bold font-mono', k.tone)}>{k.value}</div>
@@ -326,6 +356,9 @@ export default function StockManagementPage() {
                         </Button>
                         <Button variant={counting === 'paper' ? 'default' : 'outline'} onClick={() => startCount('paper')}>
                             <Layers className="mr-2 h-4 w-4" />Paper stock taking
+                        </Button>
+                        <Button variant={counting === 'material' ? 'default' : 'outline'} onClick={() => startCount('material')}>
+                            <Package className="mr-2 h-4 w-4" />Other materials stock taking
                         </Button>
                         <Button variant={adding ? 'secondary' : 'outline'} onClick={() => { setAdding(x => !x); }} disabled={!!counting}>
                             <PackagePlus className="mr-2 h-4 w-4" />Add items
@@ -345,8 +378,8 @@ export default function StockManagementPage() {
                 <Card className="border-primary/40">
                     <CardContent className="flex flex-col gap-3 p-3 sm:flex-row sm:items-end">
                         <div className="flex-1 text-sm">
-                            <div className="font-semibold">{counting === 'box' ? 'Box stock taking' : 'Paper stock taking'}</div>
-                            <div className="text-xs text-muted-foreground">Type what is on hand in the <b>Counted now</b> column ({counting === 'box' ? 'pcs' : 'kg'}) for the items you checked; leave the rest blank. Each count becomes the balance and keeps the previous figure in the history.</div>
+                            <div className="font-semibold">{counting === 'box' ? 'Box stock taking' : counting === 'paper' ? 'Paper stock taking' : 'Other materials stock taking'}</div>
+                            <div className="text-xs text-muted-foreground">Type what is on hand in the <b>Counted now</b> column ({counting === 'box' ? 'pcs' : counting === 'paper' ? 'kg' : 'in each material’s own unit'}) for the items you checked; leave the rest blank. Each count becomes the balance and keeps the previous figure in the history.</div>
                         </div>
                         <div className="space-y-1"><Label className="text-xs">Counted on</Label><div><DatePick value={countDay} onChange={setCountDay} /></div></div>
                         <div className="space-y-1 sm:w-56"><Label className="text-xs">Note (optional)</Label><Input value={countNote} onChange={e => setCountNote(e.target.value)} placeholder="e.g. Month-end count" className="h-9" /></div>
@@ -355,17 +388,18 @@ export default function StockManagementPage() {
             )}
 
             <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-                {counting ? <div className="text-sm font-medium">{counting === 'box' ? `Finished goods (${boxes.length})` : `Paper (${papers.length})`}</div> : <Tabs value={view} onValueChange={v => setView(v as View)}>
+                {counting ? <div className="text-sm font-medium">{counting === 'box' ? `Finished goods (${boxes.length})` : counting === 'paper' ? 'Paper reels' : 'Other raw materials'}</div> : <Tabs value={view} onValueChange={v => { setView(v as View); setSub('all'); }}>
                     <TabsList className="flex-wrap h-auto">
                         <TabsTrigger value="all">All ({active.length})</TabsTrigger>
                         <TabsTrigger value="box">Finished goods ({boxes.length})</TabsTrigger>
                         <TabsTrigger value="paper">Paper ({papers.length})</TabsTrigger>
+                        <TabsTrigger value="material">Other materials ({others.length})</TabsTrigger>
                         <TabsTrigger value="attention">Low / out ({attention.length})</TabsTrigger>
                         <TabsTrigger value="hidden">Hidden ({hidden.length})</TabsTrigger>
                     </TabsList>
                 </Tabs>}
                 <div className="flex flex-wrap items-center gap-2">
-                    {customers.length > 0 && shownView !== 'paper' && (
+                    {customers.length > 0 && shownView !== 'paper' && shownView !== 'material' && (
                         <Select value={customer} onValueChange={setCustomer}>
                             <SelectTrigger className={cn('h-9 w-52 text-xs', customer !== ALL_CUSTOMERS && 'border-primary')}><SelectValue /></SelectTrigger>
                             <SelectContent>
@@ -396,6 +430,27 @@ export default function StockManagementPage() {
                     </div>
                 </div>
             </div>
+
+            {(shownView === 'paper' || shownView === 'material') && (
+                <Tabs value={sub} onValueChange={setSub}>
+                    <TabsList className="flex-wrap h-auto">
+                        {shownView === 'paper' ? (
+                            <>
+                                <TabsTrigger value="in">In stock ({kindList.filter(r => r.onHand > 0).length})</TabsTrigger>
+                                <TabsTrigger value="out">Out of stock ({kindList.filter(r => r.onHand <= 0).length})</TabsTrigger>
+                                <TabsTrigger value="all">All ({kindList.length})</TabsTrigger>
+                            </>
+                        ) : (
+                            <>
+                                <TabsTrigger value="all">All ({kindList.length})</TabsTrigger>
+                                {categories.map(c => (
+                                    <TabsTrigger key={c} value={c}>{c} ({kindList.filter(r => (r.category || 'Other') === c).length})</TabsTrigger>
+                                ))}
+                            </>
+                        )}
+                    </TabsList>
+                </Tabs>
+            )}
 
             {view === 'hidden' && (
                 <p className="text-xs text-muted-foreground">Hidden items are left out of the list, counts and reports. Their stock and history are kept; <b>Unhide</b> brings one back.</p>
@@ -431,7 +486,7 @@ export default function StockManagementPage() {
                                     <TableRow className={cn(r.archived && 'opacity-70', historyId === r.id && 'border-b-0')}>
                                         <TableCell className="max-w-[340px]">
                                             <div className="flex items-center gap-2">
-                                                <Badge variant="outline" className="shrink-0 text-[0.625rem]">{r.kind === 'box' ? 'Box' : 'Paper'}</Badge>
+                                                <Badge variant="outline" className="shrink-0 text-[0.625rem]">{r.kind === 'box' ? 'Box' : r.kind === 'paper' ? 'Paper' : r.category || 'Material'}</Badge>
                                                 <span className="truncate font-medium" title={r.name}>{r.name}</span>
                                             </div>
                                             <div className="truncate text-[0.625rem] text-muted-foreground">{[r.spec, r.customer].filter(Boolean).join(' · ')}</div>
@@ -499,7 +554,7 @@ export default function StockManagementPage() {
                         {visible.length === 0 ? 'No items' : perPage > 0
                             ? `${(page - 1) * perPage + 1}–${Math.min(page * perPage, visible.length)} of ${visible.length}`
                             : `All ${visible.length}`}
-                        {customer !== ALL_CUSTOMERS && shownView !== 'paper' ? ` · ${customer === NO_CUSTOMER ? 'no company set' : customer}` : ''}
+                        {customer !== ALL_CUSTOMERS && shownView !== 'paper' && shownView !== 'material' ? ` · ${customer === NO_CUSTOMER ? 'no company set' : customer}` : ''}
                     </span>
                 </div>
                 {perPage > 0 && pageCount > 1 && (

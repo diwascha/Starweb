@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { format } from 'date-fns';
 import { CalendarIcon, Check, ChevronDown, Plus, Trash2, X } from 'lucide-react';
 import type { Product, RawMaterial } from '@/lib/types';
-import { historyOf, stockItemId, unitFor, type StockEntry, type StockKind } from '@/lib/stock';
+import { historyOf, isOtherMaterial, stockItemId, unitFor, type StockEntry, type StockKind } from '@/lib/stock';
 import { rawMaterialPaperKey } from '@/lib/paper-planning';
 import { addStockEntries, deleteStockEntry } from '@/services/stock-service';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -27,7 +27,9 @@ export interface StockRow {
     spec: string;
     customer: string;
     onHand: number;
-    unit: 'pcs' | 'kg';
+    unit: string;
+    /** Raw material type for other materials (Gum, Ink, Stitching Wire...). */
+    category: string;
     status: 'ok' | 'low' | 'out';
     minLevel: number | null;
     lastCount?: { date: string; qty: number };
@@ -38,8 +40,8 @@ export interface StockRow {
     order: number | null;
 }
 
-export const qtyText = (n: number, unit: 'pcs' | 'kg') =>
-    `${n.toLocaleString('en-IN', { maximumFractionDigits: unit === 'kg' ? 2 : 0 })} ${unit}`;
+export const qtyText = (n: number, unit: string) =>
+    `${n.toLocaleString('en-IN', { maximumFractionDigits: unit === 'pcs' ? 0 : 2 })} ${unit}`;
 
 export const dateText = (iso?: string) => (iso ? `${toNepaliDate(iso)} BS (${iso.slice(0, 10)})` : '—');
 
@@ -68,7 +70,7 @@ export function DatePick({ value, onChange }: { value: Date; onChange: (d: Date)
 
 // --- Add items (inline, like the Estimate Invoice item rows) ----------------
 
-interface Option { id: string; kind: StockKind; itemKey: string; name: string; spec: string }
+interface Option { id: string; kind: StockKind; itemKey: string; name: string; spec: string; unit: string }
 interface AddRow { id: string; itemId: string; qty: string }
 const newRow = (): AddRow => ({ id: Math.random().toString(36).slice(2), itemId: '', qty: '' });
 
@@ -81,15 +83,18 @@ export function AddItemsPanel({ products, materials, tracked, username, onClose 
 
     const options = useMemo(() => {
         const boxes: Option[] = products.map(p => ({
-            id: stockItemId('box', p.id), kind: 'box', itemKey: p.id, name: p.name,
+            id: stockItemId('box', p.id), kind: 'box', itemKey: p.id, name: p.name, unit: 'pcs',
             spec: [p.specification?.dimension, p.partyName].filter(Boolean).join(' · '),
         }));
         const papers: Option[] = materials.flatMap(m => {
             const key = rawMaterialPaperKey(m);
-            return key ? [{ id: stockItemId('paper', key), kind: 'paper' as const, itemKey: key, name: m.name, spec: `${m.size}" · ${m.gsm} gsm${m.bf ? ` · ${m.bf}` : ''}` }] : [];
+            return key ? [{ id: stockItemId('paper', key), kind: 'paper' as const, itemKey: key, name: m.name, unit: 'kg', spec: `${m.size}" · ${m.gsm} gsm${m.bf ? ` · ${m.bf}` : ''}` }] : [];
         });
+        const others: Option[] = materials.filter(isOtherMaterial).map(m => ({
+            id: stockItemId('material', m.id), kind: 'material' as const, itemKey: m.id, name: m.name, unit: unitFor('material', m), spec: m.type,
+        }));
         const seen = new Set<string>();
-        return [...boxes, ...papers].filter(o => !tracked.has(o.id) && !seen.has(o.id) && seen.add(o.id));
+        return [...boxes, ...papers, ...others].filter(o => !tracked.has(o.id) && !seen.has(o.id) && seen.add(o.id));
     }, [products, materials, tracked]);
     const byId = useMemo(() => new Map(options.map(o => [o.id, o])), [options]);
 
@@ -106,7 +111,7 @@ export function AddItemsPanel({ products, materials, tracked, username, onClose 
                 const o = byId.get(r.itemId)!;
                 return {
                     kind: o.kind, itemKey: o.itemKey, itemName: o.name, type: 'opening' as const,
-                    qty: Math.max(0, parseFloat(r.qty)), previous: 0, unit: unitFor(o.kind), date, createdBy: username, createdAt: now,
+                    qty: Math.max(0, parseFloat(r.qty)), previous: 0, unit: o.unit, date, createdBy: username, createdAt: now,
                 };
             }),
             ready.map(r => {
@@ -142,7 +147,7 @@ export function AddItemsPanel({ products, materials, tracked, username, onClose 
                                 <PopoverTrigger asChild>
                                     <Button variant="outline" className="h-10 w-full justify-between text-xs font-normal sm:flex-1">
                                         <span className="flex min-w-0 items-center gap-2">
-                                            {o && <Badge variant="outline" className="text-[0.625rem]">{o.kind === 'box' ? 'Box' : 'Paper'}</Badge>}
+                                            {o && <Badge variant="outline" className="text-[0.625rem]">{o.kind === 'box' ? 'Box' : o.kind === 'paper' ? 'Paper' : 'Material'}</Badge>}
                                             <span className="truncate">{o ? `${o.name}${o.spec ? ` · ${o.spec}` : ''}` : 'Select product or paper reel...'}</span>
                                         </span>
                                         <ChevronDown className="h-3 w-3 shrink-0 opacity-50" />
@@ -150,11 +155,11 @@ export function AddItemsPanel({ products, materials, tracked, username, onClose 
                                 </PopoverTrigger>
                                 <PopoverContent className="w-[min(calc(100vw-2rem),460px)] p-0" align="start">
                                     <Command>
-                                        <CommandInput placeholder="Search product, customer, reel size or GSM..." />
+                                        <CommandInput placeholder="Search product, customer, reel size, GSM or material..." />
                                         <CommandList>
                                             <CommandEmpty className="py-4 text-center text-xs">Nothing found (already tracked items are not listed).</CommandEmpty>
-                                            {(['box', 'paper'] as const).map(k => (
-                                                <CommandGroup key={k} heading={k === 'box' ? 'Finished goods' : 'Paper reels'}>
+                                            {(['box', 'paper', 'material'] as const).map(k => (
+                                                <CommandGroup key={k} heading={k === 'box' ? 'Finished goods' : k === 'paper' ? 'Paper reels' : 'Other raw materials'}>
                                                     {choices.filter(x => x.kind === k).map(x => (
                                                         <CommandItem key={x.id} value={`${x.name} ${x.spec} ${x.id}`} onSelect={() => update(r.id, { itemId: x.id })} className="text-xs">
                                                             <Check className={cn('mr-2 h-3 w-3', r.itemId === x.id ? 'opacity-100' : 'opacity-0')} />
@@ -170,7 +175,7 @@ export function AddItemsPanel({ products, materials, tracked, username, onClose 
                             </Popover>
                             <div className="flex items-center gap-2">
                                 <Input type="number" min={0} inputMode="decimal" value={r.qty} onChange={e => update(r.id, { qty: e.target.value })}
-                                    placeholder={o ? `On hand (${unitFor(o.kind)})` : 'On hand'}
+                                    placeholder={o ? `On hand (${o.unit})` : 'On hand'}
                                     className="h-10 w-full text-right sm:w-40 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" />
                                 <Button variant="ghost" size="icon" className="h-10 w-10 shrink-0 text-destructive" disabled={rows.length === 1}
                                     onClick={() => setRows(rs => rs.filter(x => x.id !== r.id))} aria-label="Remove row">

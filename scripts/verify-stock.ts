@@ -5,7 +5,7 @@
  */
 
 import {
-    balanceOf, historyOf, statusOf, openingFromPlan, poPaperLines, liveStockForPlanning, type StockEntry,
+    balanceOf, historyOf, statusOf, openingFromPlan, poPaperLines, liveStockForPlanning, unitFor, describeItem, isOtherMaterial, type StockEntry,
 } from '../src/lib/stock';
 import type { RawMaterial } from '../src/lib/types';
 
@@ -66,6 +66,13 @@ check('PO paper lines (ton -> kg, gum skipped)', poPaperLines([item('k', '1', 'T
     [{ index: 0, itemKey: 'KRAFT|20 BF|120|36', name: 'Kraft Paper - 36 inch - 120 GSM - 20 BF', orderedKg: 1000 }]);
 
 check('live stock for planning', liveStockForPlanning([...parle, ...paper]), { boxes: { parle35: 6000 }, paper: { 'KRAFT|20 BF|120|36': 1560 } });
+
+// Other raw materials: own unit and category; not part of Paper Planning stock.
+const gum: RawMaterial = { id: 'g1', type: 'Gum', name: 'Starch gum', size: '', gsm: '', bf: '', units: ['Bag', 'KG'], createdBy: '', createdAt: '', ownership: 'Both' };
+check('material unit = its first unit', unitFor('material', gum), 'Bag');
+check('material described by type', [describeItem('material', 'g1', [], [gum]).name, describeItem('material', 'g1', [], [gum]).category], ['Starch gum', 'Gum']);
+check('gum is an other material', isOtherMaterial(gum), true);
+check('planning ignores other materials', liveStockForPlanning([e('count', 12, '2026-12-01', { kind: 'material', itemKey: 'g1', unit: 'Bag' })]), { boxes: {}, paper: {} });
 
 console.log(`${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

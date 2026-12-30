@@ -19,7 +19,8 @@
 import type { Product, RawMaterial } from './types';
 import { formatInch, paperLabel, rawMaterialPaperKey, lineKg, type PaperPlan } from './paper-planning';
 
-export type StockKind = 'box' | 'paper';
+/** Finished boxes, paper reels, and every other raw material (gum, ink, wire...). */
+export type StockKind = 'box' | 'paper' | 'material';
 export type StockEntryType = 'count' | 'opening' | 'received';
 
 export interface StockEntry {
@@ -34,7 +35,8 @@ export interface StockEntry {
     qty: number;
     /** Balance just before this entry (worked out when it was saved). */
     previous?: number;
-    unit: 'pcs' | 'kg';
+    /** pcs for boxes, kg for paper, the material's own unit for others. */
+    unit: string;
     /** When it happened (ISO); the order entries are applied in. */
     date: string;
     note?: string;
@@ -59,7 +61,11 @@ export interface StockItem {
 }
 
 export const stockItemId = (kind: StockKind, itemKey: string) => `${kind}:${itemKey}`;
-export const unitFor = (kind: StockKind): 'pcs' | 'kg' => (kind === 'box' ? 'pcs' : 'kg');
+export const unitFor = (kind: StockKind, material?: Pick<RawMaterial, 'units'>): string =>
+    kind === 'box' ? 'pcs' : kind === 'paper' ? 'kg' : (material?.units?.[0] || 'unit');
+
+/** Raw materials that are not paper reels: gum, ink/colour, stitching wire, strapping... */
+export const isOtherMaterial = (m: RawMaterial) => !rawMaterialPaperKey(m);
 
 const num = (v: unknown) => {
     const n = parseFloat(String(v ?? ''));
@@ -132,6 +138,16 @@ export const STATUS_TEXT: Record<StockStatus, string> = { ok: 'In stock', low: '
 
 /** Name and spec line for an item. */
 export const describeItem = (kind: StockKind, itemKey: string, products: Product[], materials: RawMaterial[]) => {
+    if (kind === 'material') {
+        const m = materials.find(x => x.id === itemKey);
+        return {
+            name: m?.name || 'Deleted raw material',
+            spec: m ? [m.type, m.size && `${m.size}`].filter(Boolean).join(' · ') : '',
+            customer: '',
+            category: m?.type || 'Other',
+            unit: unitFor('material', m),
+        };
+    }
     if (kind === 'box') {
         const p = products.find(x => x.id === itemKey);
         return {
@@ -210,7 +226,7 @@ export const liveStockForPlanning = (entries: StockEntry[]) => {
         const [kind, ...rest] = id.split(':');
         const key = rest.join(':');
         if (kind === 'box') boxes[key] = b.onHand;
-        else paper[key] = b.onHand;
+        else if (kind === 'paper') paper[key] = b.onHand;
     });
     return { boxes, paper };
 };

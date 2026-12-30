@@ -26,10 +26,10 @@ const STATUS_CSS: Record<StockRow['status'], { bg: string; fg: string }> = {
     ok: { bg: '#dcfce7', fg: '#166534' }, low: { bg: '#fef3c7', fg: '#92400e' }, out: { bg: '#fee2e2', fg: '#b91c1c' },
 };
 
-const n = (v: number, unit: 'pcs' | 'kg') => v.toLocaleString('en-IN', { maximumFractionDigits: unit === 'kg' ? 2 : 0 });
+const n = (v: number, unit: string) => v.toLocaleString('en-IN', { maximumFractionDigits: unit === 'pcs' ? 0 : 2 });
 
 interface Col { key: string; label: string; align: 'left' | 'right' | 'center'; get: (r: StockRow) => string; always?: boolean }
-const COLS: Record<'box' | 'paper', Col[]> = {
+const COLS: Record<'box' | 'paper' | 'material', Col[]> = {
     box: [
         { key: 'name', label: 'Product', align: 'left', get: r => r.name, always: true },
         { key: 'spec', label: 'Size / Ply', align: 'left', get: r => r.spec },
@@ -42,6 +42,13 @@ const COLS: Record<'box' | 'paper', Col[]> = {
         { key: 'name', label: 'Paper', align: 'left', get: r => r.name, always: true },
         { key: 'spec', label: 'Type · GSM · Reel', align: 'left', get: r => r.spec },
         { key: 'onHand', label: 'Stock (kg)', align: 'right', get: r => n(r.onHand, 'kg') },
+        { key: 'status', label: 'Status', align: 'left', get: r => STATUS_TEXT[r.status] },
+        { key: 'counted', label: 'Last counted', align: 'left', get: r => (r.lastCount ? toNepaliDate(r.lastCount.date) : '') },
+    ],
+    material: [
+        { key: 'name', label: 'Material', align: 'left', get: r => r.name, always: true },
+        { key: 'spec', label: 'Category', align: 'left', get: r => r.category || r.spec },
+        { key: 'onHand', label: 'Stock', align: 'right', get: r => `${n(r.onHand, r.unit)} ${r.unit}` },
         { key: 'status', label: 'Status', align: 'left', get: r => STATUS_TEXT[r.status] },
         { key: 'counted', label: 'Last counted', align: 'left', get: r => (r.lastCount ? toNepaliDate(r.lastCount.date) : '') },
     ],
@@ -60,6 +67,8 @@ interface Config {
 }
 
 const TITLES: Record<ReportKind, string> = { box: 'Finished Goods Stock Report', paper: 'Raw Material Stock Report', both: 'Stock Summary' };
+/** The raw material report covers paper and every other raw material. */
+const inReport = (kind: ReportKind, k: StockRow['kind']) => kind === 'both' || (kind === 'box' ? k === 'box' : k !== 'box');
 const DEFAULT: Config = {
     kind: 'box', title: TITLES.box, letterhead: true, logo: true, showDate: true, summary: true, hideZero: false,
     cols: { spec: true, customer: true, onHand: true, status: true, counted: false }, note: '',
@@ -101,13 +110,14 @@ export function StockReportDialog({ open, onOpenChange, rows }: { open: boolean;
     const setKind = (kind: ReportKind) => setCfg(c => ({ ...c, kind, title: Object.values(TITLES).includes(c.title) ? TITLES[kind] : c.title }));
 
     const customers = useMemo(() => Array.from(new Set(rows.filter(r => r.kind === 'box' && r.customer).map(r => r.customer))).sort(), [rows]);
-    const candidates = rows.filter(r => (cfg.kind === 'both' || r.kind === cfg.kind)
+    const candidates = rows.filter(r => inReport(cfg.kind, r.kind)
         && (r.kind !== 'box' || customer === ALL || r.customer === customer)
         && (!cfg.hideZero || r.onHand > 0));
     const chosen = candidates.filter(r => !excluded.has(r.id));
     const boxes = chosen.filter(r => r.kind === 'box');
     const papers = chosen.filter(r => r.kind === 'paper');
-    const colsFor = (k: 'box' | 'paper') => COLS[k].filter(c => c.always || cfg.cols[c.key]);
+    const others = chosen.filter(r => r.kind === 'material');
+    const colsFor = (k: 'box' | 'paper' | 'material') => COLS[k].filter(c => c.always || cfg.cols[c.key]);
 
     const totals = {
         pcs: boxes.reduce((t, r) => t + r.onHand, 0),
@@ -117,6 +127,7 @@ export function StockReportDialog({ open, onOpenChange, rows }: { open: boolean;
     const summary: [string, string][] = [];
     if (boxes.length) summary.push(['Finished goods', `${n(totals.pcs, 'pcs')} pcs · ${boxes.length} items`]);
     if (papers.length) summary.push(['Paper', `${n(totals.kg, 'kg')} kg · ${papers.length} reels`]);
+    if (others.length) summary.push(['Other materials', `${others.length} items`]);
     if (totals.attention) summary.push(['Low / out of stock', `${totals.attention} item(s)`]);
 
     const now = new Date();
@@ -155,7 +166,7 @@ export function StockReportDialog({ open, onOpenChange, rows }: { open: boolean;
             });
             y += 19;
         }
-        const table = (heading: string, list: StockRow[], kind: 'box' | 'paper') => {
+        const table = (heading: string, list: StockRow[], kind: 'box' | 'paper' | 'material') => {
             if (!list.length) return;
             const cols = colsFor(kind);
             doc.setFont('helvetica', 'bold'); doc.setFontSize(10); doc.setTextColor(20);
@@ -166,7 +177,7 @@ export function StockReportDialog({ open, onOpenChange, rows }: { open: boolean;
                 margin: { left: M, right: M },
                 head: [['S.N.', ...cols.map(c => c.label)]],
                 body: list.map((r, i) => [String(i + 1), ...cols.map(c => c.get(r))]),
-                foot: [['', ...cols.map((c, i) => (i === 0 ? 'Total' : c.key === 'onHand' ? n(total, kind === 'box' ? 'pcs' : 'kg') : ''))]],
+                foot: [['', ...cols.map((c, i) => (i === 0 ? 'Total' : c.key === 'onHand' && kind !== 'material' ? n(total, kind === 'box' ? 'pcs' : 'kg') : ''))]],
                 theme: 'grid',
                 styles: { fontSize: 8.5, cellPadding: 2, lineColor: [200, 200, 200], textColor: 20 },
                 headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
@@ -185,6 +196,7 @@ export function StockReportDialog({ open, onOpenChange, rows }: { open: boolean;
         };
         table('Finished Goods', boxes, 'box');
         table('Raw Material (Paper)', papers, 'paper');
+        table('Other Raw Materials', others, 'material');
         doc.setFontSize(8); doc.setTextColor(80);
         if (cfg.note.trim()) {
             const lines = doc.splitTextToSize(cfg.note.trim(), W - 2 * M);
@@ -222,7 +234,7 @@ export function StockReportDialog({ open, onOpenChange, rows }: { open: boolean;
 
     const th = (align: string) => ({ padding: '7px 6px', textAlign: align, fontWeight: 600 } as React.CSSProperties);
     const td = (align: string) => ({ padding: '6px', borderBottom: '1px solid #e5e7eb', textAlign: align } as React.CSSProperties);
-    const htmlTable = (heading: string, list: StockRow[], kind: 'box' | 'paper') => {
+    const htmlTable = (heading: string, list: StockRow[], kind: 'box' | 'paper' | 'material') => {
         if (!list.length) return null;
         const cols = colsFor(kind);
         const total = list.reduce((t, r) => t + r.onHand, 0);
@@ -247,7 +259,7 @@ export function StockReportDialog({ open, onOpenChange, rows }: { open: boolean;
                     ))}</tbody>
                     <tfoot><tr style={{ background: '#f1f5f9', fontWeight: 700 }}>
                         <td style={{ padding: '7px 6px' }} />
-                        {cols.map((c, i) => <td key={c.key} style={{ padding: '7px 6px', textAlign: c.align }}>{i === 0 ? 'Total' : c.key === 'onHand' ? n(total, kind === 'box' ? 'pcs' : 'kg') : ''}</td>)}
+                        {cols.map((c, i) => <td key={c.key} style={{ padding: '7px 6px', textAlign: c.align }}>{i === 0 ? 'Total' : c.key === 'onHand' && kind !== 'material' ? n(total, kind === 'box' ? 'pcs' : 'kg') : ''}</td>)}
                     </tr></tfoot>
                 </table>
             </div>
@@ -355,6 +367,7 @@ export function StockReportDialog({ open, onOpenChange, rows }: { open: boolean;
                             {nothing && <div style={{ padding: 30, textAlign: 'center', color: '#666', fontSize: 12 }}>No items selected.</div>}
                             {htmlTable('Finished Goods', boxes, 'box')}
                             {htmlTable('Raw Material (Paper)', papers, 'paper')}
+                            {htmlTable('Other Raw Materials', others, 'material')}
                             {cfg.note.trim() && <div style={{ fontSize: 11, marginTop: 12, whiteSpace: 'pre-wrap' }}>{cfg.note.trim()}</div>}
                             <div style={{ fontSize: 10, color: '#777', marginTop: 8 }}>Generated on {now.toLocaleString()}</div>
                         </div>
