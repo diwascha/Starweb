@@ -15,7 +15,7 @@ import { useToast } from '@/hooks/use-toast';
 import { drawPdfLetterhead } from '@/lib/pdf-letterhead';
 import { toNepaliDate } from '@/lib/utils';
 import { STATUS_TEXT } from '@/lib/stock';
-import type { StockRow } from './stock-dialogs';
+import type { StockRow } from './stock-panels';
 
 type ReportKind = 'box' | 'paper' | 'both';
 const ALL = '__all__';

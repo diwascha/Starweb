@@ -1,13 +1,16 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
-import { Boxes, ClipboardCheck, EyeOff, FileText, History, Layers, Loader2, PackagePlus, Search, TriangleAlert } from 'lucide-react';
+import {
+    Boxes, ClipboardCheck, Eye, EyeOff, FileText, History, Layers, Loader2, PackagePlus, Search, TriangleAlert, Wifi, WifiOff,
+} from 'lucide-react';
 import type { Product, RawMaterial } from '@/lib/types';
 import { onProductsUpdate } from '@/services/product-service';
 import { onRawMaterialsUpdate } from '@/services/raw-material-service';
 import { getLegacyPlan, onPlanMonthsUpdate } from '@/services/paper-planning-service';
 import { addStockEntries, onStockEntriesUpdate, onStockItemsUpdate, updateStockItem } from '@/services/stock-service';
+import type { LiveStatus } from '@/services/live-listener';
 import {
     balancesByItem, describeItem, openingFromPlan, statusOf, STATUS_TEXT, unitFor,
     type StockEntry, type StockItem, type StockKind,
@@ -17,20 +20,25 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { Label } from '@/components/ui/label';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useAuth } from '@/hooks/use-auth';
 import { useToast } from '@/hooks/use-toast';
 import { useOwnershipScope } from '@/hooks/use-ownership-scope';
 import { cn } from '@/lib/utils';
-import { AddItemsDialog, CountSheetDialog, dateText, HistorySheet, qtyText, type StockRow } from './_components/stock-dialogs';
+import { AddItemsPanel, atDay, DatePick, dateText, HistoryPanel, qtyText, type StockRow } from './_components/stock-panels';
 import { StockReportDialog } from './_components/stock-report';
+
+type View = 'all' | 'box' | 'paper' | 'attention' | 'hidden';
 
 const STATUS_STYLE: Record<StockRow['status'], string> = {
     ok: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300',
     low: 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300',
     out: 'bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300',
 };
+
+const NUM = 'text-right font-mono text-xs [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none';
 
 /** Low-stock level, saved when the field loses focus (not on every key). */
 function MinLevelInput({ row, disabled }: { row: StockRow; disabled: boolean }) {
@@ -44,8 +52,19 @@ function MinLevelInput({ row, disabled }: { row: StockRow; disabled: boolean }) 
     return (
         <Input type="number" min={0} inputMode="decimal" value={v} disabled={disabled} placeholder="—"
             onChange={e => setV(e.target.value)} onBlur={save} onKeyDown={e => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
-            className="ml-auto h-8 w-24 text-right font-mono text-xs [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none" />
+            className={cn('ml-auto h-8 w-24', NUM)} />
     );
+}
+
+function LiveBadge({ status }: { status: LiveStatus }) {
+    const map: Record<LiveStatus, { text: string; cls: string; Icon: typeof Wifi }> = {
+        live: { text: 'Live', cls: 'text-emerald-600', Icon: Wifi },
+        connecting: { text: 'Connecting…', cls: 'text-muted-foreground', Icon: Wifi },
+        offline: { text: 'Offline: showing saved copy', cls: 'text-amber-600', Icon: WifiOff },
+        retrying: { text: 'Reconnecting…', cls: 'text-amber-600', Icon: WifiOff },
+    };
+    const { text, cls, Icon } = map[status];
+    return <span className={cn('inline-flex items-center gap-1 text-xs', cls)} title="Stock figures update on their own; no refresh needed"><Icon className="h-3.5 w-3.5" />{text}</span>;
 }
 
 export default function StockManagementPage() {
@@ -57,31 +76,32 @@ export default function StockManagementPage() {
     const [items, setItems] = useState<StockItem[]>([]);
     const [products, setProducts] = useState<Product[]>([]);
     const [materials, setMaterials] = useState<RawMaterial[]>([]);
-    const [planSources, setPlanSources] = useState<{ label: string; plan: PaperPlan }[]>([]);
+    const [months, setMonths] = useState<{ label: string; plan: PaperPlan }[]>([]);
+    const [legacy, setLegacy] = useState<PaperPlan | null>(null);
+    const [live, setLive] = useState<LiveStatus>('connecting');
 
-    const [kind, setKind] = useState<'all' | StockKind>('all');
-    const [statusFilter, setStatusFilter] = useState<'all' | 'attention'>('all');
+    const [view, setView] = useState<View>('all');
     const [q, setQ] = useState('');
-    const [countOpen, setCountOpen] = useState(false);
-    const [addOpen, setAddOpen] = useState(false);
+    const [adding, setAdding] = useState(false);
+    const [counting, setCounting] = useState(false);
+    const [counts, setCounts] = useState<Record<string, string>>({});
+    const [countDay, setCountDay] = useState(new Date());
+    const [countNote, setCountNote] = useState('');
     const [reportOpen, setReportOpen] = useState(false);
-    const [historyRow, setHistoryRow] = useState<StockRow | null>(null);
+    const [historyId, setHistoryId] = useState<string | null>(null);
 
     const canEdit = hasPermission('purchaseOrders', 'edit');
     const canDelete = hasPermission('purchaseOrders', 'delete');
 
     useEffect(() => {
         const unsubs = [
-            onStockEntriesUpdate(setEntries),
+            onStockEntriesUpdate(setEntries, setLive),
             onStockItemsUpdate(setItems),
             onProductsUpdate(setProducts),
             onRawMaterialsUpdate(list => setMaterials(list.filter(m => inScope(m.ownership) && rawMaterialPaperKey(m)))),
-            onPlanMonthsUpdate(months => setPlanSources(prev => [
-                ...months.map(m => ({ label: `Paper Planning, ${monthLabel(m.month)}`, plan: m.plan })),
-                ...prev.filter(p => p.label === 'Paper Planning, earlier sheet'),
-            ])),
+            onPlanMonthsUpdate(ms => setMonths(ms.map(m => ({ label: `Paper Planning, ${monthLabel(m.month)}`, plan: m.plan })))),
         ];
-        getLegacyPlan().then(plan => plan && setPlanSources(prev => [...prev, { label: 'Paper Planning, earlier sheet', plan }]));
+        getLegacyPlan().then(setLegacy);
         return () => unsubs.forEach(u => u());
     }, [inScope]);
 
@@ -89,38 +109,58 @@ export default function StockManagementPage() {
         if (!entries) return [];
         const balances = balancesByItem(entries);
         const itemById = new Map(items.map(i => [i.id, i]));
-        const ids = new Set([...items.filter(i => !i.archived).map(i => i.id), ...balances.keys()]);
+        const ids = new Set([...items.map(i => i.id), ...balances.keys()]);
         return Array.from(ids)
-            .filter(id => !itemById.get(id)?.archived)
             .map(id => {
                 const [k, ...rest] = id.split(':');
-                const kindOf = k as StockKind;
+                const kind = k as StockKind;
                 const itemKey = rest.join(':');
                 const b = balances.get(id);
                 const it = itemById.get(id);
-                const d = describeItem(kindOf, itemKey, products, materials);
+                const d = describeItem(kind, itemKey, products, materials);
                 const onHand = b?.onHand ?? 0;
                 return {
-                    id, kind: kindOf, itemKey, name: d.name, spec: d.spec, customer: d.customer, onHand, unit: unitFor(kindOf),
+                    id, kind, itemKey, name: d.name, spec: d.spec, customer: d.customer, onHand, unit: unitFor(kind),
                     status: statusOf(onHand, it?.minLevel), minLevel: it?.minLevel ?? null,
-                    lastCount: b?.lastCount, receivedSince: b?.receivedSince ?? 0, tracked: !!it,
+                    lastCount: b?.lastCount, receivedSince: b?.receivedSince ?? 0, tracked: !!it, archived: !!it?.archived,
                 };
             })
             .sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
     }, [entries, items, products, materials]);
 
-    const term = q.trim().toLowerCase();
-    const visible = rows.filter(r => (kind === 'all' || r.kind === kind)
-        && (statusFilter === 'all' || r.status !== 'ok')
-        && (!term || `${r.name} ${r.spec} ${r.customer}`.toLowerCase().includes(term)));
+    const active = rows.filter(r => !r.archived);
+    const hidden = rows.filter(r => r.archived);
+    const boxes = active.filter(r => r.kind === 'box');
+    const papers = active.filter(r => r.kind === 'paper');
+    const attention = active.filter(r => r.status !== 'ok');
+    const lastCountAt = active.map(r => r.lastCount?.date || '').sort().pop();
 
-    const boxes = rows.filter(r => r.kind === 'box');
-    const papers = rows.filter(r => r.kind === 'paper');
-    const attention = rows.filter(r => r.status !== 'ok');
-    const lastCountAt = rows.map(r => r.lastCount?.date || '').sort().pop();
+    const term = q.trim().toLowerCase();
+    const base = view === 'hidden' ? hidden : view === 'box' ? boxes : view === 'paper' ? papers : view === 'attention' ? attention : active;
+    const visible = base.filter(r => !term || `${r.name} ${r.spec} ${r.customer}`.toLowerCase().includes(term));
+
+    // Count mode: type the new figures straight into the table.
+    const filled = active.filter(r => (counts[r.id] ?? '').trim() !== '' && !isNaN(parseFloat(counts[r.id])));
+    const saveCounts = () => {
+        if (!filled.length || !user) return;
+        const date = atDay(countDay);
+        const now = new Date().toISOString();
+        addStockEntries(filled.map(r => ({
+            kind: r.kind, itemKey: r.itemKey, itemName: r.name, type: 'count' as const,
+            qty: Math.max(0, parseFloat(counts[r.id])), previous: r.onHand, unit: r.unit,
+            date, note: countNote.trim() || undefined, createdBy: user.username, createdAt: now,
+        })), filled.filter(r => !r.tracked).map(r => ({ kind: r.kind, itemKey: r.itemKey, name: r.name })));
+        toast({ title: `Stock updated for ${filled.length} item(s)` });
+        setCounts({}); setCountNote(''); setCounting(false);
+    };
+    const cancelCounts = () => {
+        if (filled.length && !window.confirm(`Discard ${filled.length} typed count(s)?`)) return;
+        setCounts({}); setCounting(false);
+    };
 
     // Opening stock: offered once, while Stock Management is empty.
-    const opening = planSources.map(s => ({ ...s, lines: openingFromPlan(s.plan) })).find(s => s.lines.length > 0);
+    const sources = [...months, ...(legacy ? [{ label: 'Paper Planning, earlier sheet', plan: legacy }] : [])];
+    const opening = sources.map(s => ({ ...s, lines: openingFromPlan(s.plan) })).find(s => s.lines.length > 0);
     const importOpening = () => {
         if (!opening || !user) return;
         const now = new Date().toISOString();
@@ -135,32 +175,44 @@ export default function StockManagementPage() {
         toast({ title: `Opening stock imported: ${opening.lines.length} item(s)` });
     };
 
+    const setArchived = (r: StockRow, archived: boolean) => {
+        updateStockItem({ kind: r.kind, itemKey: r.itemKey, name: r.name, archived });
+        toast({ title: archived ? `${r.name} hidden` : `${r.name} is back in the list`, description: archived ? 'Find it under the Hidden tab; its history is kept.' : undefined });
+    };
+
     if (entries === null) {
         return <div className="flex h-64 items-center justify-center"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>;
     }
 
     const kpis = [
-        { label: 'Finished goods', value: qtyText(boxes.reduce((t, r) => t + r.onHand, 0), 'pcs'), sub: `${boxes.length} products`, icon: Boxes, tone: '' },
-        { label: 'Paper', value: qtyText(papers.reduce((t, r) => t + r.onHand, 0), 'kg'), sub: `${papers.length} reels`, icon: Layers, tone: '' },
-        { label: 'Low stock', value: String(rows.filter(r => r.status === 'low').length), sub: 'at or below min. level', icon: TriangleAlert, tone: 'text-amber-600' },
-        { label: 'Out of stock', value: String(rows.filter(r => r.status === 'out').length), sub: 'nothing on hand', icon: TriangleAlert, tone: 'text-red-600' },
-        { label: 'Last count', value: lastCountAt ? dateText(lastCountAt).split(' (')[0] : '—', sub: 'most recent update', icon: ClipboardCheck, tone: '' },
+        { label: 'Finished goods', value: qtyText(boxes.reduce((t, r) => t + r.onHand, 0), 'pcs'), sub: `${boxes.length} products`, icon: Boxes, tone: '', go: 'box' as View },
+        { label: 'Paper', value: qtyText(papers.reduce((t, r) => t + r.onHand, 0), 'kg'), sub: `${papers.length} reels`, icon: Layers, tone: '', go: 'paper' as View },
+        { label: 'Low stock', value: String(active.filter(r => r.status === 'low').length), sub: 'at or below min. level', icon: TriangleAlert, tone: 'text-amber-600', go: 'attention' as View },
+        { label: 'Out of stock', value: String(active.filter(r => r.status === 'out').length), sub: 'nothing on hand', icon: TriangleAlert, tone: 'text-red-600', go: 'attention' as View },
+        { label: 'Last count', value: lastCountAt ? dateText(lastCountAt).split(' (')[0] : '—', sub: 'most recent update', icon: ClipboardCheck, tone: '', go: 'all' as View },
     ];
+    const cols = counting ? 7 : 6;
 
     return (
-        <div className="flex flex-col gap-5">
+        <div className="flex flex-col gap-5 pb-24">
             <header className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
                 <div>
                     <h1 className="text-3xl font-bold tracking-tight">Stock Management</h1>
                     <p className="text-sm text-muted-foreground">Finished goods and paper on hand. Your latest count is the balance; paper from delivered POs is added until the next count.</p>
+                    <div className="mt-1"><LiveBadge status={live} /></div>
                 </div>
                 <div className="flex flex-wrap gap-2">
                     <Button variant="outline" asChild><Link href="/purchase-orders/planning">Paper Planning</Link></Button>
-                    <Button variant="outline" onClick={() => setReportOpen(true)} disabled={rows.length === 0}><FileText className="mr-2 h-4 w-4" />Report</Button>
-                    {canEdit && <Button variant="outline" onClick={() => setAddOpen(true)}><PackagePlus className="mr-2 h-4 w-4" />Add items</Button>}
-                    {canEdit && <Button onClick={() => setCountOpen(true)} disabled={rows.length === 0}><ClipboardCheck className="mr-2 h-4 w-4" />Update stock</Button>}
+                    <Button variant="outline" onClick={() => setReportOpen(true)} disabled={active.length === 0}><FileText className="mr-2 h-4 w-4" />Report</Button>
+                    {canEdit && <Button variant={adding ? 'secondary' : 'outline'} onClick={() => setAdding(a => !a)}><PackagePlus className="mr-2 h-4 w-4" />Add items</Button>}
+                    {canEdit && !counting && <Button onClick={() => { setCounting(true); if (view === 'hidden') setView('all'); }} disabled={active.length === 0}><ClipboardCheck className="mr-2 h-4 w-4" />Update stock</Button>}
                 </div>
             </header>
+
+            {adding && (
+                <AddItemsPanel products={products} materials={materials} username={user?.username || ''} onClose={() => setAdding(false)}
+                    tracked={new Set(rows.filter(r => !r.archived).map(r => r.id))} />
+            )}
 
             {entries.length === 0 && canEdit && opening && (
                 <Card className="border-blue-300 bg-blue-50/60 dark:bg-blue-950/20">
@@ -178,56 +230,56 @@ export default function StockManagementPage() {
 
             <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
                 {kpis.map(k => (
-                    <Card key={k.label}><CardContent className="p-3">
-                        <div className="flex items-center justify-between text-[0.625rem] uppercase tracking-wide text-muted-foreground">{k.label}<k.icon className={cn('h-4 w-4', k.tone)} /></div>
-                        <div className={cn('text-lg font-bold font-mono', k.tone)}>{k.value}</div>
-                        <div className="text-[0.625rem] text-muted-foreground">{k.sub}</div>
-                    </CardContent></Card>
+                    <button key={k.label} type="button" onClick={() => setView(k.go)} className="text-left">
+                        <Card className="h-full transition hover:shadow-md"><CardContent className="p-3">
+                            <div className="flex items-center justify-between text-[0.625rem] uppercase tracking-wide text-muted-foreground">{k.label}<k.icon className={cn('h-4 w-4', k.tone)} /></div>
+                            <div className={cn('text-lg font-bold font-mono', k.tone)}>{k.value}</div>
+                            <div className="text-[0.625rem] text-muted-foreground">{k.sub}</div>
+                        </CardContent></Card>
+                    </button>
                 ))}
             </div>
 
-            {attention.length > 0 && (
-                <Card className="border-amber-300">
-                    <CardContent className="p-3">
-                        <div className="mb-2 flex items-center gap-2 text-sm font-semibold"><TriangleAlert className="h-4 w-4 text-amber-600" />Needs attention ({attention.length})</div>
-                        <div className="flex flex-wrap gap-2">
-                            {attention.slice(0, 12).map(r => (
-                                <button key={r.id} type="button" onClick={() => setHistoryRow(r)}
-                                    className={cn('rounded-full px-2.5 py-1 text-xs font-medium', STATUS_STYLE[r.status])}>
-                                    {r.name}: {qtyText(r.onHand, r.unit)}
-                                </button>
-                            ))}
-                            {attention.length > 12 && <button type="button" className="text-xs underline" onClick={() => setStatusFilter('attention')}>+{attention.length - 12} more</button>}
+            {counting && (
+                <Card className="border-primary/40">
+                    <CardContent className="flex flex-col gap-3 p-3 sm:flex-row sm:items-end">
+                        <div className="flex-1 text-sm">
+                            <div className="font-semibold">Update stock</div>
+                            <div className="text-xs text-muted-foreground">Type what is on hand in the <b>Counted now</b> column for the items you checked; leave the rest blank. Each count becomes the balance and keeps the previous figure in the history.</div>
                         </div>
+                        <div className="space-y-1"><Label className="text-xs">Counted on</Label><div><DatePick value={countDay} onChange={setCountDay} /></div></div>
+                        <div className="space-y-1 sm:w-56"><Label className="text-xs">Note (optional)</Label><Input value={countNote} onChange={e => setCountNote(e.target.value)} placeholder="e.g. Month-end count" className="h-9" /></div>
                     </CardContent>
                 </Card>
             )}
 
             <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
-                <div className="flex flex-wrap gap-2">
-                    <Tabs value={kind} onValueChange={v => setKind(v as 'all' | StockKind)}>
-                        <TabsList>
-                            <TabsTrigger value="all">All ({rows.length})</TabsTrigger>
-                            <TabsTrigger value="box">Finished goods ({boxes.length})</TabsTrigger>
-                            <TabsTrigger value="paper">Paper ({papers.length})</TabsTrigger>
-                        </TabsList>
-                    </Tabs>
-                    <Tabs value={statusFilter} onValueChange={v => setStatusFilter(v as 'all' | 'attention')}>
-                        <TabsList><TabsTrigger value="all">Any status</TabsTrigger><TabsTrigger value="attention">Low / out</TabsTrigger></TabsList>
-                    </Tabs>
-                </div>
+                <Tabs value={view} onValueChange={v => setView(v as View)}>
+                    <TabsList className="flex-wrap h-auto">
+                        <TabsTrigger value="all">All ({active.length})</TabsTrigger>
+                        <TabsTrigger value="box">Finished goods ({boxes.length})</TabsTrigger>
+                        <TabsTrigger value="paper">Paper ({papers.length})</TabsTrigger>
+                        <TabsTrigger value="attention">Low / out ({attention.length})</TabsTrigger>
+                        {!counting && <TabsTrigger value="hidden">Hidden ({hidden.length})</TabsTrigger>}
+                    </TabsList>
+                </Tabs>
                 <div className="relative">
                     <Search className="absolute left-2 top-2.5 h-4 w-4 text-muted-foreground" />
-                    <Input value={q} onChange={e => setQ(e.target.value)} placeholder="Search item, size, GSM, customer" className="h-9 w-72 pl-8" />
+                    <Input value={q} onChange={e => setQ(e.target.value)} placeholder="Search item, size, GSM, customer" className="h-9 w-full pl-8 md:w-72" />
                 </div>
             </div>
 
+            {view === 'hidden' && (
+                <p className="text-xs text-muted-foreground">Hidden items are left out of the list, counts and reports. Their stock and history are kept; <b>Unhide</b> brings one back.</p>
+            )}
+
             <div className="max-h-[65vh] overflow-auto rounded-md border [&_thead_th]:sticky [&_thead_th]:top-0 [&_thead_th]:z-10 [&_thead_th]:bg-muted">
-                <Table className="min-w-[900px]">
+                <Table className="min-w-[860px]">
                     <TableHeader>
                         <TableRow>
                             <TableHead>Item</TableHead>
                             <TableHead className="text-right">On hand</TableHead>
+                            {counting && <TableHead className="text-right w-44">Counted now</TableHead>}
                             <TableHead>Status</TableHead>
                             <TableHead>Last counted</TableHead>
                             <TableHead className="text-right" title="At or below this quantity the item shows as Low">Min. level</TableHead>
@@ -236,50 +288,80 @@ export default function StockManagementPage() {
                     </TableHeader>
                     <TableBody>
                         {visible.length === 0 && (
-                            <TableRow><TableCell colSpan={6} className="py-12 text-center text-muted-foreground">
-                                {rows.length === 0 ? 'No stock items yet. Use “Add items” (or import your opening stock above).' : 'Nothing matches these filters.'}
+                            <TableRow><TableCell colSpan={cols} className="py-12 text-center text-muted-foreground">
+                                {view === 'hidden' ? 'No hidden items.' : active.length === 0 ? 'No stock items yet. Use “Add items” (or import your opening stock above).' : 'Nothing matches.'}
                             </TableCell></TableRow>
                         )}
-                        {visible.map(r => (
-                            <TableRow key={r.id}>
-                                <TableCell className="max-w-[340px]">
-                                    <div className="flex items-center gap-2">
-                                        <Badge variant="outline" className="shrink-0 text-[0.625rem]">{r.kind === 'box' ? 'Box' : 'Paper'}</Badge>
-                                        <span className="truncate font-medium" title={r.name}>{r.name}</span>
-                                    </div>
-                                    <div className="truncate text-[0.625rem] text-muted-foreground">{[r.spec, r.customer].filter(Boolean).join(' · ')}</div>
-                                </TableCell>
-                                <TableCell className="text-right">
-                                    <div className="font-mono text-sm font-bold whitespace-nowrap">{qtyText(r.onHand, r.unit)}</div>
-                                    {r.receivedSince > 0 && <div className="text-[0.625rem] text-blue-600 whitespace-nowrap" title="Added from delivered POs since the last count; your next count confirms it">incl. +{qtyText(r.receivedSince, r.unit)} received</div>}
-                                </TableCell>
-                                <TableCell><span className={cn('rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap', STATUS_STYLE[r.status])}>{STATUS_TEXT[r.status]}</span></TableCell>
-                                <TableCell className="text-xs whitespace-nowrap">
-                                    {r.lastCount ? <>{dateText(r.lastCount.date).split(' (')[0]}<div className="text-[0.625rem] text-muted-foreground">{qtyText(r.lastCount.qty, r.unit)}</div></> : <span className="text-muted-foreground">Not counted yet</span>}
-                                </TableCell>
-                                <TableCell className="text-right"><MinLevelInput key={`${r.id}-${r.minLevel}`} row={r} disabled={!canEdit} /></TableCell>
-                                <TableCell className="text-right whitespace-nowrap">
-                                    <Button variant="ghost" size="icon" className="h-8 w-8" title="History" onClick={() => setHistoryRow(r)}><History className="h-4 w-4" /></Button>
-                                    {canEdit && (
-                                        <Button variant="ghost" size="icon" className="h-8 w-8" title="Hide from the list (history kept)"
-                                            onClick={() => updateStockItem({ kind: r.kind, itemKey: r.itemKey, name: r.name, archived: true })}>
-                                            <EyeOff className="h-4 w-4" />
-                                        </Button>
+                        {visible.map(r => {
+                            const raw = counts[r.id] ?? '';
+                            const v = parseFloat(raw);
+                            const change = raw.trim() !== '' && !isNaN(v) ? v - r.onHand : null;
+                            return (
+                                <Fragment key={r.id}>
+                                    <TableRow className={cn(r.archived && 'opacity-70', historyId === r.id && 'border-b-0')}>
+                                        <TableCell className="max-w-[340px]">
+                                            <div className="flex items-center gap-2">
+                                                <Badge variant="outline" className="shrink-0 text-[0.625rem]">{r.kind === 'box' ? 'Box' : 'Paper'}</Badge>
+                                                <span className="truncate font-medium" title={r.name}>{r.name}</span>
+                                            </div>
+                                            <div className="truncate text-[0.625rem] text-muted-foreground">{[r.spec, r.customer].filter(Boolean).join(' · ')}</div>
+                                        </TableCell>
+                                        <TableCell className="text-right">
+                                            <div className="font-mono text-sm font-bold whitespace-nowrap">{qtyText(r.onHand, r.unit)}</div>
+                                            {r.receivedSince > 0 && <div className="text-[0.625rem] text-blue-600 whitespace-nowrap" title="Added from delivered POs since the last count; your next count confirms it">incl. +{qtyText(r.receivedSince, r.unit)} received</div>}
+                                        </TableCell>
+                                        {counting && (
+                                            <TableCell className="text-right">
+                                                <Input type="number" inputMode="decimal" min={0} value={raw} placeholder={r.unit}
+                                                    onChange={e => setCounts(c => ({ ...c, [r.id]: e.target.value }))}
+                                                    className={cn('ml-auto h-8 w-32', NUM, raw && 'border-primary')} />
+                                                {change !== null && (
+                                                    <div className={cn('text-[0.625rem] font-mono', change < 0 ? 'text-red-600' : change > 0 ? 'text-emerald-600' : 'text-muted-foreground')}>
+                                                        {change > 0 ? '+' : ''}{qtyText(change, r.unit)}
+                                                    </div>
+                                                )}
+                                            </TableCell>
+                                        )}
+                                        <TableCell><span className={cn('rounded-full px-2 py-0.5 text-xs font-medium whitespace-nowrap', STATUS_STYLE[r.status])}>{STATUS_TEXT[r.status]}</span></TableCell>
+                                        <TableCell className="text-xs whitespace-nowrap">
+                                            {r.lastCount ? <>{dateText(r.lastCount.date).split(' (')[0]}<div className="text-[0.625rem] text-muted-foreground">{qtyText(r.lastCount.qty, r.unit)}</div></> : <span className="text-muted-foreground">Not counted yet</span>}
+                                        </TableCell>
+                                        <TableCell className="text-right"><MinLevelInput key={`${r.id}-${r.minLevel}`} row={r} disabled={!canEdit} /></TableCell>
+                                        <TableCell className="text-right whitespace-nowrap">
+                                            <Button variant={historyId === r.id ? 'secondary' : 'ghost'} size="icon" className="h-8 w-8" title="History"
+                                                onClick={() => setHistoryId(h => (h === r.id ? null : r.id))}><History className="h-4 w-4" /></Button>
+                                            {canEdit && !counting && (r.archived
+                                                ? <Button variant="ghost" size="sm" className="h-8" onClick={() => setArchived(r, false)}><Eye className="mr-1 h-4 w-4" />Unhide</Button>
+                                                : <Button variant="ghost" size="icon" className="h-8 w-8" title="Hide from the list (find it under Hidden)" onClick={() => setArchived(r, true)}><EyeOff className="h-4 w-4" /></Button>)}
+                                        </TableCell>
+                                    </TableRow>
+                                    {historyId === r.id && (
+                                        <TableRow>
+                                            <TableCell colSpan={cols} className="pt-0">
+                                                <HistoryPanel row={r} entries={entries} canDelete={canDelete} onClose={() => setHistoryId(null)} />
+                                            </TableCell>
+                                        </TableRow>
                                     )}
-                                </TableCell>
-                            </TableRow>
-                        ))}
+                                </Fragment>
+                            );
+                        })}
                     </TableBody>
                 </Table>
             </div>
 
-            {countOpen && <CountSheetDialog open={countOpen} onOpenChange={setCountOpen} rows={rows} username={user?.username || ''} initialKind={kind} />}
-            {addOpen && (
-                <AddItemsDialog open={addOpen} onOpenChange={setAddOpen} products={products} materials={materials} username={user?.username || ''}
-                    tracked={new Set([...rows.map(r => r.id), ...items.filter(i => !i.archived).map(i => i.id)])} />
+            {counting && (
+                <div className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 p-3 backdrop-blur">
+                    <div className="mx-auto flex max-w-6xl items-center justify-between gap-2">
+                        <span className="text-sm">{filled.length ? `${filled.length} item(s) counted` : 'Type counts in the table'}</span>
+                        <div className="flex gap-2">
+                            <Button variant="ghost" onClick={cancelCounts}>Cancel</Button>
+                            <Button onClick={saveCounts} disabled={!filled.length}>Save {filled.length || ''} count(s)</Button>
+                        </div>
+                    </div>
+                </div>
             )}
-            {reportOpen && <StockReportDialog open={reportOpen} onOpenChange={setReportOpen} rows={rows} />}
-            <HistorySheet row={historyRow ? rows.find(r => r.id === historyRow.id) || historyRow : null} entries={entries} canDelete={canDelete} onOpenChange={v => !v && setHistoryRow(null)} />
+
+            {reportOpen && <StockReportDialog open={reportOpen} onOpenChange={setReportOpen} rows={active} />}
         </div>
     );
 }

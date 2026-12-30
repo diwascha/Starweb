@@ -1,7 +1,8 @@
 import { getFirebase } from '@/lib/firebase';
 import { reportWriteFailure } from '@/lib/write-reporting';
 import { deepStripUndefined } from '@/lib/service-utils';
-import { collection, doc, getDocs, onSnapshot, query, setDoc, where, writeBatch } from 'firebase/firestore';
+import { collection, doc, getDocs, query, setDoc, where, writeBatch } from 'firebase/firestore';
+import { liveQuery, type LiveStatus } from './live-listener';
 import { COLLECTIONS } from '@/lib/constants';
 import type { StockEntry, StockItem } from '@/lib/stock';
 import { stockItemId } from '@/lib/stock';
@@ -18,21 +19,24 @@ import { FirestorePermissionError } from '@/firebase/errors';
 const entriesCol = () => collection(getFirebase().db, COLLECTIONS.STOCK_ENTRIES);
 const itemsCol = () => collection(getFirebase().db, COLLECTIONS.STOCK_ITEMS);
 
-const denied = (path: string) => (error: { code: string }) => {
-    if (error.code === 'permission-denied') {
+/** Report a permission error once per outage, not on every retry. */
+const reported = new Set<string>();
+const denied = (path: string) => (s: LiveStatus, error?: { code: string }) => {
+    if (s === 'live' || s === 'offline') { reported.delete(path); return; }
+    if (error?.code === 'permission-denied' && !reported.has(path)) {
+        reported.add(path);
         errorEmitter.emit('permission-error', new FirestorePermissionError({ path, operation: 'list' }));
     }
 };
 
-export const onStockEntriesUpdate = (callback: (entries: StockEntry[]) => void): () => void =>
-    onSnapshot(entriesCol(),
-        snap => callback(snap.docs.map(d => ({ ...(d.data() as Omit<StockEntry, 'id'>), id: d.id }))),
-        denied(COLLECTIONS.STOCK_ENTRIES));
+/** Live stock entries; reconnects by itself after an error (see liveQuery). */
+export const onStockEntriesUpdate = (callback: (entries: StockEntry[]) => void, onStatus?: (s: LiveStatus) => void): () => void =>
+    liveQuery(entriesCol, snap => snap.docs.map(d => ({ ...(d.data() as Omit<StockEntry, 'id'>), id: d.id })), callback,
+        (st, err) => { onStatus?.(st); denied(COLLECTIONS.STOCK_ENTRIES)(st, err); });
 
-export const onStockItemsUpdate = (callback: (items: StockItem[]) => void): () => void =>
-    onSnapshot(itemsCol(),
-        snap => callback(snap.docs.map(d => ({ ...(d.data() as Omit<StockItem, 'id'>), id: d.id }))),
-        denied(COLLECTIONS.STOCK_ITEMS));
+export const onStockItemsUpdate = (callback: (items: StockItem[]) => void, onStatus?: (s: LiveStatus) => void): () => void =>
+    liveQuery(itemsCol, snap => snap.docs.map(d => ({ ...(d.data() as Omit<StockItem, 'id'>), id: d.id })), callback,
+        (st, err) => { onStatus?.(st); denied(COLLECTIONS.STOCK_ITEMS)(st, err); });
 
 /** Save several entries at once (a count sheet), and make sure each item is listed. */
 export const addStockEntries = (entries: Omit<StockEntry, 'id'>[], items: Omit<StockItem, 'id'>[] = []) => {
