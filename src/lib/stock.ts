@@ -54,6 +54,8 @@ export interface StockItem {
     minLevel?: number | null;
     /** Hidden from the list (history kept). */
     archived?: boolean;
+    /** Position in the user's own order ("Custom" sort). */
+    order?: number;
 }
 
 export const stockItemId = (kind: StockKind, itemKey: string) => `${kind}:${itemKey}`;

@@ -34,6 +34,8 @@ export interface StockRow {
     receivedSince: number;
     tracked: boolean;
     archived: boolean;
+    /** Position in the custom order, if set. */
+    order: number | null;
 }
 
 export const qtyText = (n: number, unit: 'pcs' | 'kg') =>
